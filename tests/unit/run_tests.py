@@ -29,6 +29,7 @@ from tests.unit.integrators.test_epi import EpiTestCase
 from tests.unit.integrators.test_implicit import ImplicitIntegratorTestCase
 from tests.unit.integrators.test_splitting import SplittingTestCase
 from tests.unit.integrators.test_srerk import SrerkTestCase
+from tests.unit.jacobian.test_autodiff import AutodiffJacobianTestCase
 from tests.unit.jacobian.test_cartesian_euler import CartesianEulerJacobianTestCase
 from tests.unit.jacobian.test_euler import EulerJacobianTestCase
 from tests.unit.jacobian.test_euler_partitions import EulerPartitionTestCase
@@ -100,6 +101,7 @@ def load_tests(test_name: str):
         FgmresEdgeCasesTestCases,
         FgmresTestCases,
         KiopsPmexToleranceCpuTestCases,
+        AutodiffJacobianTestCase,
         FiniteDifferenceJacobianTestCases,
         ExponentialFilterTestCase,
         OperatorIdentityTestCase,

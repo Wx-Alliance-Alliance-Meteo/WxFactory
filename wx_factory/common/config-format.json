@@ -102,6 +102,19 @@
                     "description": "Maximum Mach number for the Gresho vortex (case 651)."
                 },
                 {
+                    "name": "gravity_wave_amplitude",
+                    "type": "float",
+                    "default": 0.01,
+                    "dependency": {
+                        "name": "case_number",
+                        "values": [
+                            7,
+                            71
+                        ]
+                    },
+                    "description": "Amplitude (K) of the initial perturbation of the inertia-gravity wave tests: potential temperature for case 7 (Skamarock and Klemp, 1994), temperature for case 71 (Baldauf and Brdar, 2013)."
+                },
+                {
                     "name": "matsuno_wave_type",
                     "type": "str",
                     "dependency": {
@@ -341,12 +354,21 @@
                     "description": "Mach floor in the velocity-jump pressure dissipation factor M0*(2-M0). The pressure-jump velocity correction is unscaled."
                 },
                 {
+                    "name": "vertical_rho_theta_form",
+                    "type": "str",
+                    "default": "product_rule",
+                    "selectables": ["product_rule", "flux"],
+                    "dependency": {"name": "equations", "values": ["euler"]},
+                    "description": "Vertical transport of rho*theta: the conservative product-rule form, or the flux form, which differentiates the rho*theta flux and misplaces buoyancy at the grid scale (kept for comparison). The partitioned Jacobian supports only product_rule."
+                },
+                {
                     "name": "jacobian",
                     "type": "str",
                     "default": "analytic",
                     "selectables": [
                         "finite_difference",
-                        "analytic"
+                        "analytic",
+                        "autodiff"
                     ],
                     "dependency": {
                         "name": "equations",
@@ -355,7 +377,7 @@
                             "shallow_water"
                         ]
                     },
-                    "description": "Jacobian action for exponential and implicit solvers: double finite differences or analytic linearization. Euler column solves use analytic vertical blocks in either mode."
+                    "description": "Jacobian action for exponential and implicit solvers: double finite differences, analytic linearization, or forward-mode automatic differentiation of the right-hand side (exact for any form, but slower). Euler column solves use analytic vertical blocks in every mode."
                 },
                 {
                     "name": "expfilter_apply",

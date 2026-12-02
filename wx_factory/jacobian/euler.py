@@ -583,7 +583,7 @@ class EulerLinearization:
                     face_energy,
                     direction,
                 )
-                if direction == 2:
+                if direction == 2 and rhs.product_rule_rho_theta:
                     if delta_theta is None:
                         delta_theta = (delta_state[4] - self.theta * delta_state[0]) / base_state[0]
                     # Extrapolate before the compiled helper, which then holds no matrix product.

@@ -28,6 +28,39 @@ class CartesianInitializationTestCase(unittest.TestCase):
         torch.testing.assert_close(state[4] / state[0], config.bubble_theta + anomaly / exner)
         self.assertTrue(bool((state[1:4] == 0).all()))
 
+    def test_inertia_gravity_wave_perturbations_at_background_pressure(self):
+        from wx_factory.common.definitions import Rd, cpd, heat_capacity_ratio, p0
+        from wx_factory.init.initialize import initialize_cartesian3d
+
+        # The bubble centre (100 km, 5 km), a point half a width away, and the far field at two heights.
+        x = torch.tensor([100e3, 105e3, 250e3, 250e3], dtype=torch.float64)
+        z = torch.tensor([5e3, 5e3, 2e3, 8e3], dtype=torch.float64)
+        geometry = SimpleNamespace(X1=x, X3=z, grid_shape_3d_new=x.shape)
+        metric = SimpleNamespace(volume=SimpleNamespace(covariant_from_physical=lambda velocity: velocity))
+        vertical = torch.sin(torch.pi * z / 10e3)
+        shapes = {7: vertical / (1 + ((x - 100e3) / 5e3) ** 2), 71: vertical * torch.exp(-(((x - 100e3) / 5e3) ** 2))}
+        for case, shape in shapes.items():
+            with self.subTest(case=case):
+                config = cartesian_config(case)
+                config.x0, config.x1, config.z0, config.z1 = 0.0, 300e3, 0.0, 10e3
+                config.gravity_wave_amplitude = 0.01
+                state = initialize_cartesian3d(geometry, metric, config)
+                pressure = p0 * (Rd * state[4] / p0) ** heat_capacity_ratio
+                theta = state[4] / state[0]
+                temperature = pressure / (Rd * state[0])
+                if case == 7:
+                    background = 300.0 * torch.exp(0.01**2 / gravity * z)
+                    exner = 1 - gravity**2 / (0.01**2 * cpd * 300.0) * (1 - torch.exp(-(0.01**2) / gravity * z))
+                    torch.testing.assert_close(pressure, p0 * exner ** (cpd / Rd), rtol=1e-13, atol=0)
+                    torch.testing.assert_close(theta - background, 0.01 * shape, rtol=0, atol=1e-11)
+                else:
+                    scale_height = Rd * 250.0 / gravity
+                    torch.testing.assert_close(pressure, p0 * torch.exp(-z / scale_height), rtol=1e-13, atol=0)
+                    expected = 0.01 * torch.exp(z / (2 * scale_height)) * shape
+                    torch.testing.assert_close(temperature - 250.0, expected, rtol=0, atol=1e-9)
+                torch.testing.assert_close(state[1], torch.full_like(x, 20.0))
+                self.assertTrue(bool((state[2:4] == 0).all()))
+
     def test_gresho_pressure_balance_and_equation_of_state(self):
         from wx_factory.common.definitions import Rd, heat_capacity_ratio, p0
         from wx_factory.geometry.cartesian_metric5d import CartesianMetric5D

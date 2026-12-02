@@ -6,7 +6,7 @@ import numpy
 import torch
 
 from ..common.configuration import Configuration
-from ..jacobian import fd_jacobian_matvec
+from ..jacobian import AutodiffJacobian, fd_jacobian_matvec
 from ..solvers import (
     ExponentialSolverRequest,
     resolve_exponential_solver,
@@ -112,6 +112,9 @@ class Srerk(Integrator):
             jacobian = lambda v: matvec_handle(v) / dt
         elif getattr(self.param, "jacobian", None) == "analytic" and hasattr(self.rhs, "linearize"):
             jacobian = self.rhs.linearize(Q)
+            matvec_handle = lambda v: dt * jacobian(v)
+        elif getattr(self.param, "jacobian", None) == "autodiff":
+            jacobian = AutodiffJacobian(1.0, Q, self.rhs)
             matvec_handle = lambda v: dt * jacobian(v)
         else:
             matvec_handle = lambda v: fd_jacobian_matvec(v, dt, Q, rhs, self.rhs)

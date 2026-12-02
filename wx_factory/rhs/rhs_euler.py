@@ -59,6 +59,8 @@ class RhsEuler:
             self.scalar_indices += [5, 6]
             self.log_scalar_indices += [5]
         self.rho_theta_position = self.scalar_indices.index(4)
+        # The flux form keeps the rho*theta flux divergence computed with the other scalars.
+        self.product_rule_rho_theta = config.vertical_rho_theta_form == "product_rule"
         # Reuse device indices instead of uploading Python lists on each action.
         self.scalar_index = torch.tensor(self.scalar_indices, dtype=torch.long, device=metric.volume.height.device)
         self.log_scalar_index = torch.tensor(
@@ -423,9 +425,10 @@ class RhsEuler:
         result = torch.zeros_like(state)
         flux = fields.volume_jacobian * contravariant_velocity[2] * state[self.scalar_index]
         scalar_tendency = -derivative(flux, scalar_traces[0]) / fields.volume_jacobian
-        scalar_tendency[self.rho_theta_position] = self._vertical_rho_theta_tendency(
-            state, contravariant_velocity[2], scalar_tendency[0], theta_traces[0], scalar_traces[0][0]
-        )
+        if self.product_rule_rho_theta:
+            scalar_tendency[self.rho_theta_position] = self._vertical_rho_theta_tendency(
+                state, contravariant_velocity[2], scalar_tendency[0], theta_traces[0], scalar_traces[0][0]
+            )
         result[self.scalar_index] = scalar_tendency
         energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2 + fields.geopotential
         result[3] = -derivative(pressure(state[4]), pressure_traces[0]) / state[0]
@@ -441,6 +444,8 @@ class RhsEuler:
     def linearize_partitions(self, state: Tensor):
         from ..jacobian.euler_vertical import EulerPartitionLinearization
 
+        if not self.product_rule_rho_theta:
+            raise NotImplementedError("the partitioned Jacobian supports only vertical_rho_theta_form = product_rule")
         return EulerPartitionLinearization(self, state)
 
     def __call__(self, state: Tensor, *, explicit=False) -> Tensor:
@@ -464,7 +469,7 @@ class RhsEuler:
                 scalar_fluxes[direction], self.corrections[direction]
             )
             scalar_change = -divergence / fields.volume_jacobian
-            if direction == 2:
+            if direction == 2 and self.product_rule_rho_theta:
                 scalar_change[self.rho_theta_position] = self._vertical_rho_theta_tendency(
                     state, contravariant_velocity[2], scalar_change[0], theta_traces[2], scalar_fluxes[2][0]
                 )

@@ -140,6 +140,7 @@ class Configuration:
     expfilter_strength: float
     exponential_solver: str
     gmres_restart: int
+    gravity_wave_amplitude: float
     gresho_mach: float
     grid_file: str
     grid_type: str
@@ -187,6 +188,7 @@ class Configuration:
     verbose_solver: int
     vertical_boundary: str
     vertical_coord: str
+    vertical_rho_theta_form: str
     vertical_stretch: float
     x0: float
     x1: float

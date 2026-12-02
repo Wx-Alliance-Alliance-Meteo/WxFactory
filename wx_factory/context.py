@@ -34,7 +34,7 @@ class Context:
 
     _default: Self = None
 
-    def __init__(self, comm: MPI.Comm, device_type: str = "cuda") -> None:
+    def __init__(self, comm: MPI.Comm, device_type: str = "cuda", differentiable: bool = False) -> None:
         self.comm = comm
 
         # Putting the model on a GPU is entirely a matter of where the tensors live. Ranks of a node
@@ -61,8 +61,8 @@ class Context:
         # Ranks sharing a node race to populate the same Triton cache directory; losing os.replace is benign.
         logging.getLogger("torch._inductor.triton_bundler").setLevel(logging.ERROR)
 
-        # Disable autograd bookkeeping unless WX_FACTORY_DIFFERENTIABLE requests it.
-        if not _differentiable_requested() and not torch.is_inference_mode_enabled():
+        # Disable autograd bookkeeping unless WX_FACTORY_DIFFERENTIABLE or the caller requests it.
+        if not (differentiable or _differentiable_requested()) and not torch.is_inference_mode_enabled():
             self._inference_mode_guard = torch.inference_mode()
             self._inference_mode_guard.__enter__()
 

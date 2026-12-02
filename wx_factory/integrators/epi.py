@@ -6,7 +6,7 @@ import torch
 from numpy.typing import NDArray
 
 from ..common.configuration import Configuration
-from ..jacobian import FiniteDifferenceJacobian, fd_jacobian_matvec
+from ..jacobian import AutodiffJacobian, FiniteDifferenceJacobian, fd_jacobian_matvec
 from ..solvers import (
     ExponentialSolverRequest,
     OperatorPartition,
@@ -117,6 +117,8 @@ class Epi(Integrator):
             and hasattr(self.rhs, "linearize")
         ):
             linearization = self.rhs.linearize(Q)
+        elif self.jac is None and getattr(self.param, "jacobian", None) == "autodiff":
+            linearization = AutodiffJacobian(1.0, Q, self.rhs)
 
         if self.jac is not None:
             matvec_handle = lambda v: self.jac(v, Q, dt)

@@ -4,7 +4,7 @@ from collections import deque
 import torch
 
 from ..common.configuration import Configuration
-from ..jacobian import FiniteDifferenceJacobian
+from ..jacobian import AutodiffJacobian, FiniteDifferenceJacobian
 from ..solvers import ExponentialSolverRequest, resolve_exponential_solver
 from .epi import Epi
 from .integrator import Integrator
@@ -63,6 +63,8 @@ class EpiStiff(Integrator):
 
         if getattr(self.param, "jacobian", "finite_difference") == "analytic" and hasattr(self.rhs, "linearize"):
             action = self.rhs.linearize(Q)
+        elif getattr(self.param, "jacobian", None) == "autodiff":
+            action = AutodiffJacobian(1.0, Q, self.rhs)
         else:
             action = FiniteDifferenceJacobian(1.0, Q, self.rhs)
 

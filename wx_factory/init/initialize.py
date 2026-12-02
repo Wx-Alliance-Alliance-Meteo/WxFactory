@@ -231,6 +231,28 @@ def initialize_cartesian3d(geom, metric, param: Configuration) -> NDArray[numpy.
         temperature_perturbation = torch.where(r <= 1.0, -15.0 * (1.0 + torch.cos(torch.pi * r)) / 2.0, 0.0)
         # Straka prescribes a temperature anomaly at unchanged background pressure.
         θ = θ + temperature_perturbation / exner
+    elif param.case_number == 7:
+        # Inertia-gravity waves of Skamarock and Klemp (1994): a theta perturbation in a channel with N = 0.01.
+        height = param.z1 - param.z0
+        center = param.x0 + (param.x1 - param.x0) / 3
+        half_width = 5000.0
+        θ = 300.0 * torch.exp(0.01**2 / gravity * x3)
+        θ = θ + param.gravity_wave_amplitude * torch.sin(torch.pi * x3 / height) / (
+            1 + ((x1 - center) / half_width) ** 2
+        )
+        uu = uu + 20.0
+    elif param.case_number == 71:
+        # Compressible variant of case 7 by Baldauf and Brdar (2013): an isothermal channel at 250 K and a
+        # temperature perturbation at unchanged pressure, whose linear evolution is known analytically.
+        temperature0, height = 250.0, param.z1 - param.z0
+        center = param.x0 + (param.x1 - param.x0) / 3
+        scale_height = Rd * temperature0 / gravity
+        pressure = p0 * torch.exp(-x3 / scale_height)
+        bubble = torch.exp(-(((x1 - center) / 5000.0) ** 2)) * torch.sin(torch.pi * x3 / height)
+        temperature = temperature0 + param.gravity_wave_amplitude * torch.exp(x3 / (2 * scale_height)) * bubble
+        ρ = pressure / (Rd * temperature)
+        θ = temperature * (p0 / pressure) ** (Rd / cpd)
+        uu = uu + 20.0
     elif param.case_number == 666:
         T0 = 300.0
         H = Rd * T0 / gravity
@@ -280,7 +302,10 @@ def initialize_cartesian3d(geom, metric, param: Configuration) -> NDArray[numpy.
         pressure[annulus] = base_pressure + 4 * torch.log(5 * r) + 4 - 20 * r + 12.5 * r**2
         θ = p0 / (Rd * ρ) * (pressure / p0) ** (1 / heat_capacity_ratio)
 
-    if param.case_number == 0:
+    if param.case_number == 7:
+        # The background is hydrostatic for N = 0.01 and the perturbation leaves the pressure unchanged.
+        exner = 1.0 - gravity**2 / (0.01**2 * cpd * 300.0) * (1.0 - torch.exp(-(0.01**2) / gravity * x3))
+    elif param.case_number == 0:
         N_star, t0 = 0.01, 288.0
         a00 = N_star**2 / gravity
         capc1 = gravity**2 / (N_star**2 * cpd * t0)
@@ -290,7 +315,7 @@ def initialize_cartesian3d(geom, metric, param: Configuration) -> NDArray[numpy.
     elif param.case_number != 4:
         exner = 1.0 - gravity / (cpd * θ) * x3
 
-    if param.case_number not in (555, 651, 666):
+    if param.case_number not in (71, 555, 651, 666):
         ρ = p0 / (Rd * θ) * exner ** (cvd / Rd)
 
     Q = torch.zeros((5,) + geom.grid_shape_3d_new, dtype=x1.dtype)

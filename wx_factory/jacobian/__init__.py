@@ -1,3 +1,4 @@
+from .autodiff import AutodiffJacobian
 from .block_solve import (
     block_thomas_solve,
     blocks_matvec,
@@ -19,6 +20,7 @@ from .finite_difference import (
 from .linear_operator import LinearOperator
 
 __all__ = [
+    "AutodiffJacobian",
     "ColumnDims",
     "FiniteDifferenceJacobian",
     "FiniteDifferenceRosenbrock",
