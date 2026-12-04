@@ -25,7 +25,9 @@ def deep_rest_pressure(height, radius, temperature_surface=300.0, lapse_rate=0.0
 
 def pack_euler_state(rho, contravariant, theta, metric, config):
     """Pack density, relative covariant velocity, and rho*theta."""
-    if metric.geometry.deep and config.case_number in (20, 200, 201, 202):
+    # Case 201 carries its own piecewise (lapse/isothermal/lapse) profile and must not be
+    # overwritten by the single-lapse-rate deep profile.
+    if metric.geometry.deep and config.case_number in (20, 200, 202):
         height = metric.volume.height
         temperature = 300.0 - 0.0065 * height
         pressure = deep_rest_pressure(height, metric.geometry.earth_radius)

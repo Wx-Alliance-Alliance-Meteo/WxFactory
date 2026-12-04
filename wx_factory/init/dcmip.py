@@ -357,13 +357,62 @@ def dcmip_advection_orography(geom: CubedSphere3D, metric, param):
     return rho, u1_contra, u2_contra, u3_contra, theta, q1, q2, q3, q4
 
 
+def dcmip_201_rest_profile(height):
+    """
+    DCMIP-2012 test 2-0-1 thermal profile: constant lapse rate at low and high levels with an
+    embedded isothermal layer at mid-levels, integrated hydrostatically (constant gravity).
+
+    The DCMIP document leaves the layer values open ("description to follow", after ideas by
+    Klemp and the MPAS group), so the values below are this repository's definition: a surface
+    temperature of 300 K, a 0.0065 K/m lapse rate below z1 and above z2, and an isothermal slab
+    in between. Update these constants if an official definition is published.
+    """
+    T0 = 300.0
+    lapse_rate = 0.0065
+    z1 = 4000.0
+    z2 = 10000.0
+
+    exponent = gravity / (Rd * lapse_rate)
+    temperature_mid = T0 - lapse_rate * z1
+    pressure_mid_low = p0 * (temperature_mid / T0) ** exponent
+    pressure_mid_high = pressure_mid_low * math.exp(-gravity * (z2 - z1) / (Rd * temperature_mid))
+
+    low = height < z1
+    high = height > z2
+
+    temperature = torch.where(
+        low,
+        T0 - lapse_rate * height,
+        torch.where(high, temperature_mid - lapse_rate * (height - z2), temperature_mid),
+    )
+    pressure = torch.where(
+        low,
+        p0 * (temperature / T0) ** exponent,
+        torch.where(
+            high,
+            pressure_mid_high * (temperature / temperature_mid) ** exponent,
+            pressure_mid_low * torch.exp(-gravity * (height - z1) / (Rd * temperature_mid)),
+        ),
+    )
+
+    return temperature, pressure
+
+
 def dcmip_steady_state_mountain(geom: CubedSphere3D, metric, param):
     """DCMIP-2012 test 2-0: the flat control and mountain use the same hydrostatic profile."""
     T0 = 300.0
     gamma = 0.0065
     lambdam = 3.0 * math.pi / 2.0
     phim = 0.0
-    h0 = 2000.0
+    if param.case_number == 201:
+        # DCMIP 2-0-1 steep-slope mountain: on the reduced planet (X = 500) the physical radial
+        # slope of the bell-and-ripple is h0 f'(r) / a, whose maximum |f'| is 16.0047... Choose
+        # h0 so max|dz_s/ds| = tan(70 degrees), as in the official test description. Keep this
+        # in sync with the terrain_ratio scaling in TerrainHeightMap (metric side).
+        maximum_normalized_slope = 16.004700029593717
+        h0 = math.tan(math.radians(70.0)) * geom.earth_radius / maximum_normalized_slope
+    else:
+        h0 = 2000.0
     Rm = 3.0 * math.pi / 4.0
     zetam = math.pi / 16.0
 
@@ -413,9 +462,12 @@ def dcmip_steady_state_mountain(geom: CubedSphere3D, metric, param):
     metric.build_metric()
 
     height = geom.height_new
-    exponent = gravity / (Rd * gamma)
-    temperature = T0 - gamma * height
-    pressure = p0 * (1.0 - gamma * height / T0) ** exponent
+    if param.case_number == 201:
+        temperature, pressure = dcmip_201_rest_profile(height)
+    else:
+        exponent = gravity / (Rd * gamma)
+        temperature = T0 - gamma * height
+        pressure = p0 * (1.0 - gamma * height / T0) ** exponent
     rho = pressure / (Rd * temperature)
     theta = temperature * (p0 / pressure) ** (Rd / cpd)
 

@@ -43,8 +43,9 @@ def cosine_of_distance(cosine: Tensor, frequency: float) -> Tensor:
 class TerrainHeightMap:
     """Height maps for the 200/201 mountain variant, Schar terrain, and flat grids.
 
-    Case 201 uses the repository's 2000-m mountain and lapse-rate profile for
-    comparison with the flux path; it is not the official DCMIP 2-0-1 profile.
+    Case 201 is the official DCMIP 2-0-1 variant: the same bell-and-ripple mountain
+    scaled so that its maximum physical slope is 70 degrees on the reduced planet
+    (X = 500), matching the profile of dcmip_201_rest_profile.
     """
 
     def __init__(self, geometry, config, frame: Tensor):
@@ -61,6 +62,13 @@ class TerrainHeightMap:
         self.case = config.case_number
         self.mountain = self.case in (13, 20, 200, 201)
         self.gaussian = config.enable_schar_mountain and not self.mountain
+        if self.case == 201:
+            # Steep-slope DCMIP 2-0-1 mountain. The analytic bell below carries h0 = 2000 m;
+            # scale it to the height whose maximum physical slope is tan(70 degrees) on the
+            # reduced planet. Keep in sync with dcmip_steady_state_mountain (initialization).
+            maximum_normalized_slope = 16.004700029593717
+            h0_70 = math.tan(math.radians(70.0)) * self.radius / maximum_normalized_slope
+            self.terrain_ratio = h0_70 / 2000.0
         if self.mountain:
             longitude, latitude = 3 * math.pi / 2, 0.0
         elif self.gaussian:
