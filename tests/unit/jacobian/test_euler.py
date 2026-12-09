@@ -3,12 +3,14 @@ from unittest.mock import patch
 
 import torch
 
-from tests.unit.rhs.euler_frozen_fixture import frozen_problem, terrain_aliasing_problem
+from tests.unit.rhs.euler_frozen_fixture import eager_jacobian_actions, frozen_problem, terrain_aliasing_problem
 from wx_factory.jacobian.euler import (
     AcousticLinearization,
     _aligned_compiled_input,
     _apply_dfr_derivative,
+    _compiled_acoustic_action,
     _compiled_dfr_derivative,
+    _compiled_volume_actions,
 )
 from wx_factory.pde.euler_interfaces import EulerInterfaceGeometry, acoustic_interface
 
@@ -57,17 +59,20 @@ class EulerJacobianTestCase(unittest.TestCase):
                         else:
                             self.assertIs(result, value)
 
-    def test_cpu_actions_do_not_load_compiler(self):
+    def test_cpu_compiled_actions_match_eager(self):
         rhs, state, *_ = frozen_problem(elements=2, nodes=2)
+        vector = 0.01 * torch.randn(state.shape, dtype=state.dtype, generator=torch.Generator().manual_seed(5))
+        with eager_jacobian_actions():
+            references = (rhs.linearize(state)(vector).clone(), rhs.linearize(state).explicit(vector).clone())
         with (
-            patch("wx_factory.jacobian.euler._compiled_acoustic_action", side_effect=AssertionError("CPU compilation")),
-            patch("wx_factory.jacobian.euler._compiled_volume_actions", side_effect=AssertionError("CPU compilation")),
-            patch("wx_factory.jacobian.euler._compiled_dfr_derivative", side_effect=AssertionError("CPU compilation")),
+            patch("wx_factory.jacobian.euler._compiled_acoustic_action", wraps=_compiled_acoustic_action) as acoustic,
+            patch("wx_factory.jacobian.euler._compiled_volume_actions", wraps=_compiled_volume_actions) as volume,
+            patch("wx_factory.jacobian.euler._compiled_dfr_derivative", wraps=_compiled_dfr_derivative) as dfr,
         ):
-            actual = rhs.linearize(state)(state)
-            self.assertTrue(torch.isfinite(actual).all())
-            actual = rhs.linearize(state).explicit(state)
-            self.assertTrue(torch.isfinite(actual).all())
+            actual = (rhs.linearize(state)(vector).clone(), rhs.linearize(state).explicit(vector).clone())
+            self.assertTrue(acoustic.called and volume.called and dfr.called)
+        for value, reference in zip(actual, references):
+            torch.testing.assert_close(value, reference, rtol=2e-12, atol=2e-10)
 
     def test_compiled_dfr_supports_multiple_layouts_without_changing_global_limit(self):
         from wx_factory.common.matmul import DFRDerivative

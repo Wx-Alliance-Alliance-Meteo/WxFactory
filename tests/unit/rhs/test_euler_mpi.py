@@ -83,18 +83,18 @@ class EulerRhsTestCase(MpiTestCase):
             patch("wx_factory.jacobian.euler._compiled_dfr_derivative", wraps=_compiled_dfr_derivative) as dfr_compiler,
         ):
             full = self.rhs.linearize(self.state)(vector).clone()
-            self.assertEqual(compiler.called, self.device_name == "cuda")
-            self.assertEqual(volume_compiler.called, self.device_name == "cuda")
-            self.assertEqual(dfr_compiler.called, self.device_name == "cuda")
+            self.assertTrue(compiler.called)
+            self.assertTrue(volume_compiler.called)
+            self.assertTrue(dfr_compiler.called)
             dfr_before = dfr_compiler.call_count
             volume_before = volume_compiler.call_count
             before = compiler.call_count
             partition = self.rhs.linearize_partitions(self.state)
             implicit = partition.implicit(vector).clone()
-            self.assertEqual(compiler.call_count > before, self.device_name == "cuda")
+            self.assertGreater(compiler.call_count, before)
             explicit = partition.explicit(vector).clone()
-            self.assertEqual(volume_compiler.call_count > volume_before, self.device_name == "cuda")
-            self.assertEqual(dfr_compiler.call_count > dfr_before, self.device_name == "cuda")
+            self.assertGreater(volume_compiler.call_count, volume_before)
+            self.assertGreater(dfr_compiler.call_count, dfr_before)
             for actual, expected in zip((full, implicit, explicit), references):
                 torch.testing.assert_close(actual, expected, rtol=2e-12, atol=2e-10)
 

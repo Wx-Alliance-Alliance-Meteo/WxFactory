@@ -4,8 +4,10 @@ This is a periodic unit fixture, not a Cartesian geometry implementation.
 The full production RhsEuler and its interface solver operate on frozen fields.
 """
 
+from contextlib import contextmanager
 from dataclasses import fields
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import sympy
 import torch
@@ -14,6 +16,25 @@ from wx_factory.geometry.metric5d import Metric5DFields, evaluate_metric5d, pane
 from wx_factory.geometry.operators import DFROperators
 from wx_factory.geometry.quadrature import gauss_legendre
 from wx_factory.rhs.rhs_euler import RhsEuler
+
+
+def _clear_compiled_actions():
+    from wx_factory.jacobian import euler
+
+    euler._compiled_acoustic_action.cache_clear()
+    euler._compiled_volume_actions.cache_clear()
+    euler._compiled_dfr_derivative.cache_clear()
+
+
+@contextmanager
+def eager_jacobian_actions():
+    """Run the Euler Jacobian actions eagerly, as their compiled versions' reference."""
+    _clear_compiled_actions()
+    try:
+        with patch("wx_factory.jacobian.euler._compile_action", side_effect=lambda action, component: action):
+            yield
+    finally:
+        _clear_compiled_actions()
 
 
 class PeriodicUnitExchange:

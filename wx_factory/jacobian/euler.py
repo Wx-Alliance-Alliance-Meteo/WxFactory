@@ -336,9 +336,7 @@ class AcousticLinearization:
         self.common_contravariant_velocity = spatial_matrix_vector(self.inverse_spatial, self.common_covariant_velocity)
 
     def __call__(self, delta_left, delta_right, *, velocity_only=False):
-        if delta_left.is_cuda:
-            return _compiled_acoustic_action()(self, delta_left, delta_right, velocity_only=velocity_only)
-        return self._apply(delta_left, delta_right, velocity_only=velocity_only)
+        return _compiled_acoustic_action()(self, delta_left, delta_right, velocity_only=velocity_only)
 
     def delta_upwind_theta(self, delta_left, delta_right):
         """Linearize the potential-temperature trace with the upwind side held fixed."""
@@ -477,24 +475,15 @@ class EulerLinearization:
     def __call__(self, vector, *, explicit=False, scale: float = 1.0):
         rhs, fields, base_state = self.rhs, self.rhs.metric.volume, self.state
         delta_state = _aligned_compiled_input(vector.reshape(base_state.shape).to(base_state.dtype))
-        if delta_state.is_cuda:
-            (
-                prepare_volume,
-                prepare_volume_5var,
-                finalize_trace_5var,
-                direction_action,
-                vertical_rho_theta,
-                momentum_action,
-            ) = _compiled_volume_actions()
-            derivative_operators = rhs.dfr_derivatives(_compiled_dfr_derivative())
-        else:
-            prepare_volume = _prepare_volume
-            prepare_volume_5var = _prepare_volume_5var
-            finalize_trace_5var = _finalize_trace_5var
-            direction_action = _direction_action
-            vertical_rho_theta = _vertical_rho_theta
-            momentum_action = _momentum_action
-            derivative_operators = rhs.dfr_derivatives(_apply_dfr_derivative)
+        (
+            prepare_volume,
+            prepare_volume_5var,
+            finalize_trace_5var,
+            direction_action,
+            vertical_rho_theta,
+            momentum_action,
+        ) = _compiled_volume_actions()
+        derivative_operators = rhs.dfr_derivatives(_compiled_dfr_derivative())
 
         is_standard_5var = (
             base_state.shape[0] == 5 and rhs.scalar_indices == [0, 4] and rhs.log_scalar_indices == [0, 4]

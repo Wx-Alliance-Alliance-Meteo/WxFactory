@@ -5,6 +5,7 @@ import torch
 
 from tests.unit.rhs.euler_frozen_fixture import (
     central_shear_matrix,
+    eager_jacobian_actions,
     frozen_problem,
     terrain_aliasing_problem,
     transverse_direction,
@@ -54,9 +55,11 @@ class EulerOperatorTestCase(unittest.TestCase):
                 torch.testing.assert_close(rhs(state), reference(state), rtol=0, atol=0)
                 action = rhs.linearize(state)
                 self.assertTrue(all(face.scalar_index is rhs.scalar_index for face in action.interfaces))
-                torch.testing.assert_close(
-                    action(0.01 * state), reference.linearize(state)(0.01 * state), rtol=0, atol=0
-                )
+                # Bitwise comparison of the indexing alone: both actions run eagerly, whatever the compiler caches hold.
+                with eager_jacobian_actions():
+                    torch.testing.assert_close(
+                        action(0.01 * state), reference.linearize(state)(0.01 * state), rtol=0, atol=0
+                    )
 
     def test_two_scalar_fluxes_preserve_constant_potential_temperature_transport(self):
         rhs, state, positions, _, _, _ = frozen_problem(elements=3)
