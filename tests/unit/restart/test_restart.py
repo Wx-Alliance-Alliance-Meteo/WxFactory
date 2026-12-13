@@ -1,7 +1,10 @@
 import copy
 import os
+from types import SimpleNamespace
 
 import numpy
+import torch
+from mpi4py import MPI
 from mpi_test import MpiTestCase, WxTestCase
 
 from wx_factory.common import (
@@ -165,3 +168,55 @@ class ShallowWaterRestartTestCase(MultiProcRestartTestCase):
 class Euler3DRestartTestCase(MultiProcRestartTestCase):
     def __init__(self, num_procs: int, methodName: str, device_name: str, optional=False):
         super().__init__(num_procs, "euler3d.ini", methodName, device_name, optional)
+
+    def test_deviation_storage_restart_continues_the_run(self):
+        """A restart from the float64 full state continues a deviation-storage run as if uninterrupted."""
+        config = copy.deepcopy(self.base_config)
+        config.reference_temperature, config.reference_lapse_rate = 288.15, 0.0065
+        config.reference_state, config.prognostic_state = "lapse_rate", "deviation"
+        config.tolerance = 1e-12
+        continuous = Simulation(config, comm=self.comm, context=self.context, quiet=True)
+        continuous.step()
+        continuous.step()
+        expected = continuous._physical_state(continuous.Q)
+
+        config.starting_step = 1
+        restarted = Simulation(config, comm=self.comm, context=self.context, quiet=True)
+        self.assertEqual(restarted.starting_step, 1)
+        restarted.step()
+        result = restarted._physical_state(restarted.Q)
+        for variable in range(5):
+            error = self.comm.allreduce(float((result[variable] - expected[variable]).abs().max()), op=MPI.MAX)
+            scale = self.comm.allreduce(float(expected[variable].abs().max()), op=MPI.MAX)
+            self.assertLess(error, 1e-9 * scale, f"variable {variable}")
+
+        # The restarted run saved step 2, which reaches t_end; only rank 0 reports that, and every
+        # rank must still load the float64 full state it wrote.
+        loaded, step = restarted.output.load_state_from_file(2, restarted.initial_state.Q.shape)
+        self.assertEqual(step, 2)
+        torch.testing.assert_close(torch.as_tensor(loaded), result.to(loaded.dtype), rtol=0, atol=0)
+
+    def test_restart_failure_on_one_rank_is_shared_by_all(self):
+        """Every rank starts over, or every rank stops, when loading fails on a single rank."""
+        initial, restored = torch.zeros(3), torch.ones(3)
+        for error, expected_step in ((None, 1), (FileNotFoundError, 0), (RuntimeError, None)):
+            with self.subTest(error=getattr(error, "__name__", None)):
+                # The failure follows the collective read, where a rank-local error can occur.
+                def load(step, shape, error=error):
+                    if error is not None and self.comm.rank == 1:
+                        raise error("simulated failure")
+                    return restored, step
+
+                simulation = SimpleNamespace(
+                    config=SimpleNamespace(starting_step=1),
+                    output=SimpleNamespace(load_state_from_file=load),
+                    initial_state=SimpleNamespace(Q=initial),
+                    comm=self.comm,
+                    rank=self.comm.rank,
+                )
+                try:
+                    _, outcome = Simulation._determine_starting_state(simulation)
+                except RuntimeError:
+                    outcome = None
+                # Gathered, so that a rank deciding alone fails the test on every rank.
+                self.assertEqual(self.comm.allgather(outcome), [expected_step] * self.comm.size)

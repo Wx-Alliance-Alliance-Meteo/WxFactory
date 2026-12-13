@@ -50,6 +50,7 @@ class EpiStiff(Integrator):
             self.previous_rhs = deque()
         self.dt = dt
 
+        self._refresh_history(self.rhs, self.previous_Q, self.previous_rhs)
         if len(self.previous_Q) < self.n_prev:
             self.previous_Q.appendleft(Q)
             self.previous_rhs.appendleft(self.rhs(Q))

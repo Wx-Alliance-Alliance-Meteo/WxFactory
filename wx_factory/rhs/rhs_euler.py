@@ -3,6 +3,7 @@
 import math
 from copy import copy
 from functools import cache
+from typing import NamedTuple
 
 import numpy
 import torch
@@ -19,7 +20,18 @@ from ..pde.euler_interfaces import (
     interface_slices,
     interface_trace,
     pressure,
+    pressure_perturbation,
 )
+from ..pde.euler_local_reference import (
+    LocalFitGeometry,
+    check_local_profiles,
+    compiled_local_profile_fields,
+    fit_local_hydrostatic,
+    invalid_profile_count,
+    local_fit_geometry,
+    local_profile_fields,
+)
+from ..pde.euler_reference import ReferenceState, configured_reference, shift_scalars, stores_deviations
 
 
 def _reflect_vertical_walls(vertical: Tensor, width: int, bottom_coeff: Tensor, top_coeff: Tensor) -> None:
@@ -30,6 +42,124 @@ def _reflect_vertical_walls(vertical: Tensor, width: int, bottom_coeff: Tensor, 
     top = vertical[..., -2, :, :, width:]
     top_v3 = top[3] - (top_coeff[0] * top[1] + top_coeff[1] * top[2] + top_coeff[2] * top[3])
     vertical[..., -1, :, :, :width] = torch.cat((top[:3], top_v3.unsqueeze(0), top[4:]), dim=0)
+
+
+class ReferenceFields(NamedTuple):
+    """Hydrostatic reference at the volume and face points.
+
+    volume_scalars holds the reference rho and rho*theta at the volume points;
+    face_scalars, the reference log-extrapolated scalars at the interior faces
+    of each direction, one for tracers.
+    """
+
+    volume: ReferenceState
+    faces: tuple[ReferenceState, ...]
+    volume_scalars: Tensor
+    face_scalars: tuple[Tensor, ...]
+
+
+class LocalFaceFields(NamedTuple):
+    """Element-local hydrostatic rho and rho*theta in the precision of one operator.
+
+    volume_offset is q_ref - q_e at the volume points, with q_ref zero for a full state;
+    face_offset, q_ref - q_e at the interior faces, only for deviation storage. With deviation
+    storage both are differences of float64 profiles, so they carry no rounding of the full values.
+    """
+
+    volume: Tensor
+    volume_offset: Tensor
+    faces: tuple[Tensor, ...]
+    face_offsets: tuple[Tensor, ...] | None
+
+
+class LocalFaceReconstruction:
+    """Per-step element-local hydrostatic fit shared by an operator and its float64 copy.
+
+    The fit is frozen between refits, so the RHS and its analytic Jacobian agree. Static
+    geometry and global reference profiles are cached until the geometry changes.
+
+    Deviation storage needs q_ref - q_e accurate relative to the deviation, so its fit and
+    profiles are computed in float64. A full state is rounded to the operator's precision anyway,
+    so its fit and profiles are computed in that precision: on GPUs with slow float64 arithmetic,
+    the refit is then far cheaper. Both operators evaluate the same fitted parameters.
+    """
+
+    def isothermal_elements(self, comm) -> int:
+        """Return the number of elements whose last fit fell back to an isothermal profile."""
+        local = 0 if self.fit is None else int(self.fit.isothermal_elements)
+        return comm.allreduce(local)
+
+    def __init__(self):
+        self._unchecked = None
+        self.invalidate()
+
+    def invalidate(self):
+        self.fit = None
+        self._geometry = {}
+        self._reference = None
+        self._fields = {}
+
+    def check(self):
+        """Raise if a profile evaluated since the last check was invalid."""
+        if self._unchecked is not None:
+            invalid, self._unchecked = self._unchecked, None
+            check_local_profiles(invalid)
+
+    @staticmethod
+    def _arithmetic_dtype(rhs):
+        return torch.float64 if rhs.stores_deviations else rhs.metric.volume.geopotential.dtype
+
+    def _static(self, rhs, dtype) -> LocalFitGeometry:
+        if not self._geometry:
+            potentials = (rhs.metric.volume.geopotential,) + tuple(
+                fields.geopotential[interior] for fields, interior in zip(rhs.metric.faces, rhs.mid_faces)
+            )
+            self._geometry[torch.float64] = local_fit_geometry(potentials[0], potentials[1:])
+            if rhs.stores_deviations:
+                # The global reference rho and rho*theta in float64, at the volume and interior face points.
+                self._reference = tuple(
+                    torch.stack(rhs.reference(potential, torch.float64)[:2]) for potential in potentials
+                )
+        if dtype not in self._geometry:
+            geometry = self._geometry[torch.float64]
+            self._geometry[dtype] = LocalFitGeometry(
+                geometry.volume.to(dtype), tuple(face.to(dtype) for face in geometry.faces), geometry.variance.to(dtype)
+            )
+        return self._geometry[dtype]
+
+    def refit(self, rhs, state: Tensor):
+        # By the next refit the previous step has finished on the device, so reading its count barely waits.
+        self.check()
+        dtype = self._arithmetic_dtype(rhs)
+        geometry = self._static(rhs, dtype)
+        state = state.reshape((-1,) + rhs.metric.volume.height.shape)
+        scalars = state[0:5:4].to(dtype)
+        if rhs.stores_deviations:
+            scalars = scalars + self._reference[0]
+        self.fit = fit_local_hydrostatic(geometry, scalars[0], scalars[1])
+        self._fields = {}
+
+    def fields(self, rhs, state: Tensor) -> LocalFaceFields:
+        if self.fit is None:
+            self.refit(rhs, state)
+        dtype = rhs.metric.volume.geopotential.dtype
+        if dtype not in self._fields:
+            arithmetic = self._arithmetic_dtype(rhs)
+            geometry = self._static(rhs, arithmetic)
+            parameters = tuple(value.to(arithmetic) for value in self.fit[:3])
+            evaluate = compiled_local_profile_fields() if geometry.volume.is_cuda else local_profile_fields
+            offsets = (geometry.volume, *geometry.faces)
+            references = self._reference if rhs.stores_deviations else (None,) * len(offsets)
+            values = [evaluate(offset, *parameters, reference, dtype) for offset, reference in zip(offsets, references)]
+            invalid = invalid_profile_count(self.fit, tuple(value[0] for value in values))
+            self._unchecked = invalid if self._unchecked is None else self._unchecked + invalid
+            if not invalid.is_cuda:
+                self.check()
+            face_offsets = tuple(value[1] for value in values[1:]) if rhs.stores_deviations else None
+            self._fields[dtype] = LocalFaceFields(
+                values[0][0], values[0][1], tuple(value[0] for value in values[1:]), face_offsets
+            )
+        return self._fields[dtype]
 
 
 @cache
@@ -84,18 +214,29 @@ class RhsEuler:
                 metric, geometry, shear=config.case_number == 22
             )
             self.damping = (rate, metric.volume.lower_velocity(torch.stack(reference_contravariant)))
+        self.reference = configured_reference(config)
+        # With deviation storage, slots 0 and 4 of the state and of its face traces hold rho - rho_ref
+        # and rho*theta - (rho*theta)_ref; full values are rebuilt only where they enter products.
+        self.stores_deviations = stores_deviations(config)
+        # Shared by reference with the float64 copy, so one refit per step serves both precisions.
+        self.local_faces = LocalFaceReconstruction() if config.face_reconstruction == "local_hydrostatic" else None
+        # Incremented whenever the operator changes, so multistep integrators can refresh their history.
+        self.operator_version = 0
         self.diagnostics = {}
         self._interface_geometry = None
         self._dfr_derivatives = None
         self._vertical_wall_coeffs = None
+        self._reference_fields = None
 
     def wave_rate(self, state: Tensor) -> float:
         """Estimate the DFR wave rate in reference-element coordinates for RK startup."""
         rates = [0.0] * 3
-        samples = [(state, self.metric.volume.G_contra[1:4, 1:4])]
+        samples = [(self.full_state(state), self.metric.volume.G_contra[1:4, 1:4])]
         samples.extend(
-            (trace, fields.G_contra[1:4, 1:4][interior])
-            for trace, fields, interior in zip(self._extrapolate(state), self.metric.faces, self.mid_faces)
+            (self.full_trace(trace, direction), fields.G_contra[1:4, 1:4][interior])
+            for direction, (trace, fields, interior) in enumerate(
+                zip(self._extrapolate(state), self.metric.faces, self.mid_faces)
+            )
         )
         for values, inverse in samples:
             sound = (heat_capacity_ratio * pressure(values[4]) / values[0]).sqrt()
@@ -126,9 +267,13 @@ class RhsEuler:
         """Release cached fields before rebuilding terrain on the shared GPU."""
         self._interface_geometry = None
         self._vertical_wall_coeffs = None
+        self._reference_fields = None
+        if self.local_faces is not None:
+            self.local_faces.invalidate()
         if hasattr(self, "_double_rhs"):
             del self._double_rhs
         self.damping = None
+        self.operator_version += 1
 
     def refresh_geometry(self):
         """Refresh the operator after a frozen-grid terrain update."""
@@ -138,6 +283,12 @@ class RhsEuler:
                 self.metric, self.geom, shear=self.config.case_number == 22
             )
             self.damping = (rate, self.metric.volume.lower_velocity(torch.stack(reference_contravariant)))
+
+    def begin_step(self, state: Tensor):
+        """Refit the element-local face profiles to the state at the start of a time step."""
+        if self.local_faces is not None:
+            self.local_faces.refit(self, state)
+            self.operator_version += 1
 
     def jacobian_rhs(self, state: Tensor) -> Tensor:
         """Evaluate finite-difference probes in float64 to reduce cancellation."""
@@ -156,6 +307,7 @@ class RhsEuler:
                 promoted._runtime_frame_vorticity = fields.frame_vorticity.to(torch.float64)
                 promoted._runtime_vertical_frame_gradient = fields.vertical_frame_gradient.to(torch.float64)
                 promoted._runtime_horizontal_frame_gradient = fields.horizontal_frame_gradient.to(torch.float64)
+                promoted._runtime_geopotential_gradient = fields.geopotential_gradient.to(torch.float64)
                 collections.append(promoted)
             rhs.metric.volume = collections[0]
             rhs.metric.faces = tuple(collections[1:])
@@ -167,14 +319,86 @@ class RhsEuler:
             rhs._dfr_derivatives = None
             rhs._interface_geometry = None
             rhs._vertical_wall_coeffs = None
+            rhs._reference_fields = None
             self._double_rhs = rhs
         return self._double_rhs
+
+    def reference_fields(self) -> ReferenceFields | None:
+        """Cache the hydrostatic reference for this static geometry and precision."""
+        if self.reference is None:
+            return None
+        if self._reference_fields is None:
+            # The potential is largest at the model top.
+            top = self.context.comm.allreduce(float(self.metric.faces[2].geopotential.max()), op=MPI.MAX)
+            self.reference.check_potential(top)
+            states = [self.reference(fields.geopotential) for fields in (self.metric.volume, *self.metric.faces)]
+
+            def face_scalars(state, interior):
+                values = {0: state.density, 4: state.rho_theta}
+                one = torch.ones_like(state.pressure)
+                return torch.stack([values.get(index, one) for index in self.log_scalar_indices])[interior]
+
+            self._reference_fields = ReferenceFields(
+                volume=states[0],
+                faces=tuple(states[1:]),
+                volume_scalars=torch.stack((states[0].density, states[0].rho_theta)),
+                face_scalars=tuple(map(face_scalars, states[1:], self.mid_faces)),
+            )
+        return self._reference_fields
+
+    def full_state(self, state: Tensor) -> Tensor:
+        """Return the state with full rho and rho*theta, in the precision of state."""
+        if not self.stores_deviations:
+            return state
+        reference = self.reference_fields().volume
+        return shift_scalars(state, reference.density, reference.rho_theta, 1)
+
+    def full_trace(self, trace: Tensor, direction: int) -> Tensor:
+        """Return interior face traces with full rho and rho*theta."""
+        if not self.stores_deviations:
+            return trace
+        reference = self.reference_fields().face_scalars[direction]
+        return shift_scalars(trace, reference[0], reference[1], 1)
+
+    def _scalar_deviations(self, state: Tensor) -> Tensor:
+        """Return rho - rho_ref and rho*theta - (rho*theta)_ref at the volume points."""
+        scalars = state[0:5:4]
+        return scalars if self.stores_deviations else scalars - self.reference_fields().volume_scalars
+
+    def differentiated_pressure(self, state: Tensor) -> Tensor:
+        """Return the nodal pressure whose DFR gradient enters the momentum equations."""
+        reference = self.reference_fields()
+        if reference is None:
+            return pressure(state[4])
+        return pressure_perturbation(self._scalar_deviations(state)[1], reference.volume)
+
+    def buoyancy(self, state: Tensor, density: Tensor) -> Tensor:
+        """Return -(rho - rho_ref)/rho * Phi_e,i, the hydrostatic part of the pressure gradient and gravity."""
+        return -self._scalar_deviations(state)[0] / density * self.metric.volume.geopotential_gradient
+
+    def _log_scalars(self, state: Tensor) -> Tensor:
+        """Return the logarithms of the log-extrapolated scalars, relative to the reference if any.
+
+        log1p of the relative deviation keeps a perturbation that log(q) - log(q_ref) would round away.
+        """
+        reference = self.reference_fields()
+        if self.local_faces is not None:
+            local = self.local_faces.fields(self, state)
+            deviations = torch.log1p((state[0:5:4] + local.volume_offset) / local.volume)
+        elif reference is None:
+            return torch.log(state[self.log_scalar_index])
+        else:
+            deviations = torch.log1p(self._scalar_deviations(state) / reference.volume_scalars)
+        # rho and rho*theta, at indices 0 and 4, are the first log scalars; tracers keep their plain logarithm.
+        if len(self.log_scalar_indices) == 2:
+            return deviations
+        return torch.cat((deviations, torch.log(state[self.log_scalar_index[2:]])))
 
     def _extrapolate(self, state: Tensor, contravariant: Tensor | None = None) -> tuple[Tensor, ...]:
         if contravariant is None:
             contravariant = self.metric.volume.raise_velocity(state[1:4])
-        log_scalars = torch.log(state[self.log_scalar_index])
-        traces = tuple(self._extrapolate_direction(state, operator, log_scalars) for operator in self.extrapolations)
+        log_scalars = self._log_scalars(state)
+        traces = tuple(self._extrapolate_direction(state, direction, log_scalars) for direction in range(3))
         self._match_pressure_work(contravariant, traces)
         return traces
 
@@ -195,15 +419,34 @@ class RhsEuler:
             traced_velocity = (inverse_row * trace[1:4]).sum(dim=0)
             trace[1 + direction] += (work_velocity - traced_velocity) / inverse_row[direction]
 
-    def _extrapolate_direction(self, state, operator, log_scalars=None):
+    def _extrapolate_direction(self, state, direction, log_scalars=None):
+        operator = self.extrapolations[direction]
         trace = state.new_empty(state.shape[:-1] + (operator.shape[-1],))
         trace[1:4] = apply_op(state[1:4], operator)
         if log_scalars is None:
-            log_scalars = torch.log(state[self.log_scalar_index])
-        trace[self.log_scalar_index] = torch.exp(apply_op(log_scalars, operator))
+            log_scalars = self._log_scalars(state)
+        log_traces = apply_op(log_scalars, operator)
+        reference = self.reference_fields()
+        if self.local_faces is not None:
+            local = self.local_faces.fields(self, state)
+            if self.stores_deviations:
+                trace[0:5:4] = local.faces[direction] * torch.expm1(log_traces[:2]) - local.face_offsets[direction]
+            else:
+                trace[0:5:4] = local.faces[direction] * torch.exp(log_traces[:2])
+            trace[self.log_scalar_index[2:]] = torch.exp(log_traces[2:])
+        elif reference is None:
+            trace[self.log_scalar_index] = torch.exp(log_traces)
+        elif self.stores_deviations:
+            face_reference = reference.face_scalars[direction]
+            trace[0:5:4] = face_reference[:2] * torch.expm1(log_traces[:2])
+            trace[self.log_scalar_index[2:]] = torch.exp(log_traces[2:])
+        else:
+            # Scaling after the exponential keeps the large reference logarithm out of the rounding.
+            trace[self.log_scalar_index] = torch.exp(log_traces) * reference.face_scalars[direction]
         if state.shape[0] > 6:
             # Potential vorticity can vanish, so its mixing ratio is extrapolated without a logarithm.
-            trace[6:] = trace[0] * apply_op(state[6:] / state[0], operator)
+            face_density = self.full_trace(trace[:5], direction)[0]
+            trace[6:] = face_density * apply_op(state[6:] / self.full_state(state[:5])[0], operator)
         return trace
 
     def _faces_with_neighbours(self, traces: tuple[Tensor, ...]) -> tuple[Tensor, ...]:
@@ -277,20 +520,24 @@ class RhsEuler:
             for direction, fields in enumerate(self.metric.faces):
                 left, right = interface_slices(direction, self.geom.num_solpts)
                 inverse_spatial = fields.G_contra[1:4, 1:4][left]
-                geopotential = fields.geopotential[left]
+                reference = self.reference_fields()
+                if reference is not None:
+                    reference = ReferenceState(*(value[left] for value in reference.faces[direction]))
+                # The reference buoyancy replaces the effective potential in the energy traces.
+                geopotential = fields.geopotential[left] if reference is None else None
                 jacobian = fields.volume_jacobian[left]
                 normal_scale = torch.sqrt(inverse_spatial[direction, direction])
                 normal_row = inverse_spatial[direction] / normal_scale
                 wall = None
                 if direction == 2 and not self.periodic_vertical:
-                    wall = torch.zeros_like(geopotential, dtype=torch.bool)
+                    wall = torch.zeros_like(jacobian, dtype=torch.bool)
                     wall[0], wall[-1] = True, True
                 elif (
                     direction != 2
                     and getattr(self.geom, "is_y_invariant_slab", False)
                     and self.config.lateral_boundary == "wall"
                 ):
-                    wall = torch.zeros_like(geopotential, dtype=torch.bool)
+                    wall = torch.zeros_like(jacobian, dtype=torch.bool)
                     if direction == 0:
                         wall[:, :, 0], wall[:, :, -1] = True, True
                     else:
@@ -305,6 +552,7 @@ class RhsEuler:
                         normal_scale=normal_scale,
                         normal_row=normal_row,
                         wall=wall,
+                        reference=reference,
                     )
                 )
             self._interface_geometry = tuple(interfaces)
@@ -315,10 +563,23 @@ class RhsEuler:
         jumps, normal_velocities, velocity_traces, theta_traces = [], [], [], []
         for direction, state in zip(directions, full_faces):
             geometry = self._static_interfaces()[direction]
-            left, right = geometry.left, geometry.right
+            state_left, state_right = state[geometry.left], state[geometry.right]
+            reference = geometry.reference
+            if reference is None:
+                side_pressures = (pressure(state_left[4]), pressure(state_right[4]))
+            elif self.stores_deviations:
+                # Both sides of an interface share one reference, so the deviations jump exactly as the full state.
+                side_pressures = tuple(pressure_perturbation(side[4], reference) for side in (state_left, state_right))
+                state_left = shift_scalars(state_left, reference.density, reference.rho_theta, 1)
+                state_right = shift_scalars(state_right, reference.density, reference.rho_theta, 1)
+            else:
+                side_pressures = tuple(
+                    pressure_perturbation(side[4] - reference.rho_theta, reference)
+                    for side in (state_left, state_right)
+                )
             normal_velocity, common_pressure, common_energy, common_covariant_velocity = acoustic_interface(
-                state[left],
-                state[right],
+                state_left,
+                state_right,
                 geometry.inverse_spatial,
                 direction,
                 geometry.geopotential,
@@ -326,9 +587,11 @@ class RhsEuler:
                 return_velocity=True,
                 normal_geometry=(geometry.normal_scale, geometry.normal_row),
                 mach_cutoff=self.config.riemann_mach_cutoff,
+                reference=geometry.reference,
+                side_pressures=side_pressures,
             )
             scalar_state = torch.where(
-                normal_velocity[None] >= 0, state[left][self.scalar_index], state[right][self.scalar_index]
+                normal_velocity[None] >= 0, state_left[self.scalar_index], state_right[self.scalar_index]
             )
             common_flux = geometry.jacobian * normal_velocity * scalar_state
             scalar_fluxes.append(interface_trace(common_flux, direction))
@@ -336,7 +599,8 @@ class RhsEuler:
             pressure_traces.append(interface_trace(common_pressure, direction))
             energy_traces.append(interface_trace(common_energy, direction))
             velocity_traces.append(interface_trace(common_covariant_velocity, direction))
-            jumps.append(pressure(state[right][4]) - pressure(state[left][4]))
+            # The jump the solver sees; with a reference, p'_R - p'_L avoids cancelling full pressures.
+            jumps.append(side_pressures[1] - side_pressures[0])
             normal_velocities.append(normal_velocity / geometry.normal_scale)
         self.diagnostics["interface_pressure_jumps"] = tuple(jumps)
         self.diagnostics["interface_normal_winds"] = tuple(normal_velocities)
@@ -410,9 +674,10 @@ class RhsEuler:
         """Return the column-local transport, pressure, energy, and vertical curl terms."""
         given_shape = state.shape
         state = state.reshape((-1,) + self.metric.volume.height.shape)
+        full = self.full_state(state)
         fields = self.metric.volume
         contravariant_velocity = fields.raise_velocity(state[1:4])
-        trace = self._extrapolate_direction(state, self.extrapolations[2])
+        trace = self._extrapolate_direction(state, 2)
         self._match_pressure_work(contravariant_velocity, (trace,), (2,))
         faces = self._vertical_faces(trace)
         scalar_traces, pressure_traces, energy_traces, velocity_traces, theta_traces = self._interface_data(
@@ -423,16 +688,20 @@ class RhsEuler:
             return apply_op(value, self.derivatives[2]) + apply_op(common, self.corrections[2])
 
         result = torch.zeros_like(state)
-        flux = fields.volume_jacobian * contravariant_velocity[2] * state[self.scalar_index]
+        flux = fields.volume_jacobian * contravariant_velocity[2] * full[self.scalar_index]
         scalar_tendency = -derivative(flux, scalar_traces[0]) / fields.volume_jacobian
         if self.product_rule_rho_theta:
             scalar_tendency[self.rho_theta_position] = self._vertical_rho_theta_tendency(
-                state, contravariant_velocity[2], scalar_tendency[0], theta_traces[0], scalar_traces[0][0]
+                full, contravariant_velocity[2], scalar_tendency[0], theta_traces[0], scalar_traces[0][0]
             )
         result[self.scalar_index] = scalar_tendency
-        energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2 + fields.geopotential
-        result[3] = -derivative(pressure(state[4]), pressure_traces[0]) / state[0]
+        energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
+        if self.reference is None:
+            energy = energy + fields.geopotential
+        result[3] = -derivative(self.differentiated_pressure(state), pressure_traces[0]) / full[0]
         result[3] -= derivative(energy, energy_traces[0])
+        if self.reference is not None:
+            result[3] += self.buoyancy(state, full[0])[2]
         result[3] += (contravariant_velocity[:2] * derivative(state[1:3], velocity_traces[0][:2])).sum(dim=0)
         result[3] += (contravariant_velocity[:2] * fields.vertical_frame_gradient).sum(dim=0)
         return result.reshape(given_shape)
@@ -451,16 +720,18 @@ class RhsEuler:
     def __call__(self, state: Tensor, *, explicit=False) -> Tensor:
         given_shape = state.shape
         state = state.reshape((-1,) + self.metric.volume.height.shape)
+        full = self.full_state(state)
         fields = self.metric.volume
         contravariant_velocity = fields.raise_velocity(state[1:4])
         traces = self._extrapolate(state, contravariant_velocity)
         full_faces = self._faces_with_neighbours(traces)
         scalar_fluxes, pressure_traces, energy_traces, velocity_traces, theta_traces = self._interface_data(full_faces)
-        kinetic_energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
-        thermodynamic_pressure = pressure(state[4])
-        mechanical_energy = kinetic_energy + fields.geopotential
+        thermodynamic_pressure = self.differentiated_pressure(state)
+        mechanical_energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
+        if self.reference is None:
+            mechanical_energy = mechanical_energy + fields.geopotential
         result = torch.zeros_like(state)
-        scalars = state[self.scalar_index]
+        scalars = full[self.scalar_index]
         scalar_tendency = torch.zeros_like(scalars)
         pressure_gradient, energy_gradient = [], []
         for direction in range(2 if explicit else 3):
@@ -471,7 +742,7 @@ class RhsEuler:
             scalar_change = -divergence / fields.volume_jacobian
             if direction == 2 and self.product_rule_rho_theta:
                 scalar_change[self.rho_theta_position] = self._vertical_rho_theta_tendency(
-                    state, contravariant_velocity[2], scalar_change[0], theta_traces[2], scalar_fluxes[2][0]
+                    full, contravariant_velocity[2], scalar_change[0], theta_traces[2], scalar_fluxes[2][0]
                 )
             scalar_tendency += scalar_change
             pressure_gradient.append(
@@ -485,7 +756,7 @@ class RhsEuler:
         if explicit:
             pressure_gradient.append(torch.zeros_like(state[0]))
             energy_gradient.append(torch.zeros_like(state[0]))
-        pressure_acceleration = -torch.stack(pressure_gradient) / state[0]
+        pressure_acceleration = -torch.stack(pressure_gradient) / full[0]
         energy_acceleration = -torch.stack(energy_gradient)
         relative_vorticity = self.relative_vorticity_tendency(
             state[1:4], contravariant_velocity, velocity_traces, explicit=explicit
@@ -495,6 +766,12 @@ class RhsEuler:
             frame_vorticity[2] = -(contravariant_velocity[:2] * fields.horizontal_frame_gradient).sum(dim=0)
         result[self.scalar_index] = scalar_tendency
         result[1:4] = pressure_acceleration + energy_acceleration + relative_vorticity + frame_vorticity
+        if self.reference is not None:
+            buoyancy = self.buoyancy(state, full[0])
+            if explicit:
+                buoyancy[2] = 0
+            result[1:4] += buoyancy
+            self.diagnostics["buoyancy"] = buoyancy
         if self.damping is not None:
             rate, reference = self.damping
             result[1:4] -= rate * (state[1:4] - reference)

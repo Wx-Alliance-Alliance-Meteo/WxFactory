@@ -212,7 +212,7 @@ def _momentum_action(
     rho,
     pressure_gradients,
     energy_gradients,
-    pressure_acceleration,
+    density_acceleration,
     derivatives,
     velocity,
     base_curl,
@@ -224,12 +224,15 @@ def _momentum_action(
     horizontal_frame_gradient=None,
     scale: float = 1.0,
 ):
-    """Assemble the full or complementary Euler Jacobian action functionally."""
+    """Assemble the full or complementary Euler Jacobian action functionally.
+
+    density_acceleration collects the base accelerations proportional to 1/rho.
+    """
     delta_rho_over_rho = delta_state[0] / rho
-    m0 = -pressure_gradients[0] / rho - energy_gradients[0] - pressure_acceleration[0] * delta_rho_over_rho
-    m1 = -pressure_gradients[1] / rho - energy_gradients[1] - pressure_acceleration[1] * delta_rho_over_rho
+    m0 = -pressure_gradients[0] / rho - energy_gradients[0] - density_acceleration[0] * delta_rho_over_rho
+    m1 = -pressure_gradients[1] / rho - energy_gradients[1] - density_acceleration[1] * delta_rho_over_rho
     if len(pressure_gradients) == 3:
-        m2 = -pressure_gradients[2] / rho - energy_gradients[2] - pressure_acceleration[2] * delta_rho_over_rho
+        m2 = -pressure_gradients[2] / rho - energy_gradients[2] - density_acceleration[2] * delta_rho_over_rho
     else:
         m2 = torch.zeros_like(m0)
 
@@ -327,6 +330,7 @@ class AcousticLinearization:
             return_velocity=True,
             normal_geometry=(self.normal_scale, self.normal_row),
             mach_cutoff=mach_cutoff,
+            reference=geometry.reference,
         )
         self.normal_velocity = normal_velocity
         self.upwind = normal_velocity >= 0
@@ -405,12 +409,16 @@ class EulerLinearization:
     def __init__(self, rhs, state):
         self.rhs = rhs
         self.shape = state.shape
-        self.state = state.reshape((-1,) + rhs.metric.volume.height.shape)
+        stored_state = state.reshape((-1,) + rhs.metric.volume.height.shape)
+        # A deviation from a fixed reference has the same perturbations as the full state,
+        # so the linearization caches full base values and acts on either storage.
+        self.state = rhs.full_state(stored_state)
         self.scalars = self.state[rhs.scalar_index]
         fields = rhs.metric.volume
         self.contravariant_velocity = fields.raise_velocity(self.state[1:4])
         self.pressure = pressure(self.state[4])
-        self.traces = rhs._extrapolate(self.state, self.contravariant_velocity)
+        stored_traces = rhs._extrapolate(stored_state, self.contravariant_velocity)
+        self.traces = tuple(rhs.full_trace(trace, direction) for direction, trace in enumerate(stored_traces))
         faces = rhs._faces_with_neighbours(self.traces)
         self.interfaces = tuple(
             AcousticLinearization(
@@ -425,15 +433,21 @@ class EulerLinearization:
             for direction, (geometry, face) in enumerate(zip(rhs._static_interfaces(), faces))
         )
         # RHS evaluations overwrite diagnostics; keep separate linearization data.
+        differentiated_pressure = rhs.differentiated_pressure(stored_state)
         gradient = []
         common_velocity_traces = []
         for direction, interface in enumerate(self.interfaces):
             common_velocity_traces.append(interface_trace(interface.common_covariant_velocity, direction))
             gradient.append(
-                apply_op(self.pressure, rhs.derivatives[direction])
+                apply_op(differentiated_pressure, rhs.derivatives[direction])
                 + apply_op(interface_trace(interface.common_pressure, direction), rhs.corrections[direction])
             )
-        self.pressure_acceleration = -torch.stack(gradient) / self.state[0]
+        self.density_acceleration = -torch.stack(gradient) / self.state[0]
+        reference = rhs.reference_fields()
+        if reference is not None:
+            # The buoyancy -(1 - rho_ref/rho) Phi_e,i contributes rho_ref/rho Phi_e,i.
+            density_ratio = reference.volume.density / self.state[0]
+            self.density_acceleration += density_ratio * fields.geopotential_gradient
         self.common_velocity_traces = tuple(common_velocity_traces)
         self.base_relative_curl = rhs.relative_covariant_curl(self.state[1:4], self.common_velocity_traces)
         self.horizontal_vertical_velocity_gradient = None
@@ -616,7 +630,7 @@ class EulerLinearization:
             base_state[0],
             tuple(pressure_gradient),
             tuple(energy_gradient),
-            self.pressure_acceleration[:2] if explicit else self.pressure_acceleration,
+            self.density_acceleration[:2] if explicit else self.density_acceleration,
             derivatives,
             self.contravariant_velocity,
             self.base_relative_curl,

@@ -86,7 +86,12 @@ def frozen_problem(elements=24, nodes=4, length=80000.0, speed=20.0, vertical_el
         ),
     )
     config = SimpleNamespace(
-        case_number=0, riemann_mach_cutoff=0.3, vertical_boundary="wall", vertical_rho_theta_form="product_rule"
+        case_number=0,
+        riemann_mach_cutoff=0.3,
+        vertical_boundary="wall",
+        vertical_rho_theta_form="product_rule",
+        reference_state="none",
+        face_reconstruction="reference",
     )
     rhs = RhsEuler(grid, operators, metric, PeriodicUnitExchange(), config)
     state = torch.zeros((5, vertical_elements, 1, elements, nodes**3), dtype=torch.float64)

@@ -1,7 +1,9 @@
 """Acoustic interface traces for the 5D Euler RHS.
 
 Momentum uses pressure and mechanical-energy traces. The relative covariant
-star velocity also supplies the curl interface lifting.
+star velocity also supplies the curl interface lifting. With a hydrostatic
+reference state, the pressure traces are deviations from the reference and
+the energy traces exclude the effective potential.
 """
 
 from typing import NamedTuple
@@ -11,6 +13,7 @@ from torch import Tensor
 
 from ..common.definitions import Rd, heat_capacity_ratio, p0
 from ..common.tensor_math import spatial_matrix_vector
+from .euler_reference import ReferenceState
 
 
 class EulerInterfaceGeometry(NamedTuple):
@@ -18,22 +21,31 @@ class EulerInterfaceGeometry(NamedTuple):
 
     normal_scale is sqrt(G^{dd}); normal_row is G^{dj}/sqrt(G^{dd}).
     Contracting normal_row with v_j gives physical normal wind, whereas u^d
-    is that wind multiplied by normal_scale.
+    is that wind multiplied by normal_scale. geopotential is None when a
+    hydrostatic reference state is given.
     """
 
     left: tuple | None
     right: tuple | None
     inverse_spatial: Tensor
-    geopotential: Tensor
+    geopotential: Tensor | None
     jacobian: Tensor
     normal_scale: Tensor
     normal_row: Tensor
     wall: Tensor | None
+    reference: ReferenceState | None = None
 
 
 def pressure(rho_theta: Tensor) -> Tensor:
     """Return pressure from rho*theta using the ideal-gas EOS."""
     return p0 * torch.exp(heat_capacity_ratio * torch.log(rho_theta * (Rd / p0)))
+
+
+def pressure_perturbation(rho_theta_deviation: Tensor, reference: ReferenceState) -> Tensor:
+    """Return p - p_ref from rho*theta - (rho*theta)_ref without subtracting two nearly equal pressures."""
+    return reference.pressure * torch.expm1(
+        heat_capacity_ratio * torch.log1p(rho_theta_deviation / reference.rho_theta)
+    )
 
 
 def interface_slices(direction: int, num_solpts: int) -> tuple[tuple, tuple]:
@@ -77,21 +89,39 @@ def acoustic_interface(
     right: Tensor,
     inverse_spatial: Tensor,
     direction: int,
-    geopotential: Tensor,
+    geopotential: Tensor | None,
     *,
     wall: Tensor | None = None,
     return_velocity: bool = False,
     normal_geometry: tuple[Tensor, Tensor] | None = None,
     mach_cutoff: float = 0.3,
+    reference: ReferenceState | None = None,
+    side_pressures: tuple[Tensor, Tensor] | None = None,
 ) -> tuple[Tensor, Tensor, Tensor] | tuple[Tensor, Tensor, Tensor, Tensor]:
-    """Return common u^d, pressure, and K+Phi_e for low-Mach flow.
+    """Return common u^d, pressure, and K+Phi_e (K with a reference) for low-Mach flow.
 
     The normal velocity comes from acoustic matching; tangential velocity is
     averaged. This common velocity supplies both energy and curl traces.
     Pressure is an independent traction and need not satisfy the EOS with
     the upwind scalars. Only the velocity-jump pressure correction is scaled.
+    With a reference state, the side and common pressures are deviations p - p_ref,
+    and the sound speeds use the full pressure. side_pressures, those side values computed
+    by the caller, replace the evaluation from the side states.
     """
-    pressure_left, pressure_right = pressure(left[4]), pressure(right[4])
+    if side_pressures is not None:
+        pressure_left, pressure_right = side_pressures
+    elif reference is None:
+        pressure_left, pressure_right = pressure(left[4]), pressure(right[4])
+    else:
+        pressure_left = pressure_perturbation(left[4] - reference.rho_theta, reference)
+        pressure_right = pressure_perturbation(right[4] - reference.rho_theta, reference)
+    if reference is None:
+        full_pressure_left, full_pressure_right = pressure_left, pressure_right
+    else:
+        full_pressure_left, full_pressure_right = (
+            reference.pressure + pressure_left,
+            reference.pressure + pressure_right,
+        )
     if normal_geometry is None:
         normal_scale = torch.sqrt(inverse_spatial[direction, direction])
         normal_row = inverse_spatial[direction] / normal_scale
@@ -99,8 +129,8 @@ def acoustic_interface(
         normal_scale, normal_row = normal_geometry
     normal_wind_left = (normal_row * left[1:4]).sum(dim=0)
     normal_wind_right = (normal_row * right[1:4]).sum(dim=0)
-    sound_speed_left = torch.sqrt(heat_capacity_ratio * pressure_left / left[0])
-    sound_speed_right = torch.sqrt(heat_capacity_ratio * pressure_right / right[0])
+    sound_speed_left = torch.sqrt(heat_capacity_ratio * full_pressure_left / left[0])
+    sound_speed_right = torch.sqrt(heat_capacity_ratio * full_pressure_right / right[0])
     impedance = (left[0] * sound_speed_left + right[0] * sound_speed_right) / 2
     mach_left = physical_mach_number(left[1:4], inverse_spatial, sound_speed_left)
     mach_right = physical_mach_number(right[1:4], inverse_spatial, sound_speed_right)
@@ -119,5 +149,6 @@ def acoustic_interface(
     common_kinetic_energy = (
         torch.einsum("i...,ij...,j...->...", common_covariant_velocity, inverse_spatial, common_covariant_velocity) / 2
     )
-    result = (common_normal_wind * normal_scale, common_pressure, common_kinetic_energy + geopotential)
+    common_energy = common_kinetic_energy if geopotential is None else common_kinetic_energy + geopotential
+    result = (common_normal_wind * normal_scale, common_pressure, common_energy)
     return (*result, common_covariant_velocity) if return_velocity else result

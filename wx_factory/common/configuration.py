@@ -139,6 +139,7 @@ class Configuration:
     expfilter_order: int
     expfilter_strength: float
     exponential_solver: str
+    face_reconstruction: str
     gmres_restart: int
     gravity_wave_amplitude: float
     gresho_mach: float
@@ -162,7 +163,11 @@ class Configuration:
     phi0: float
     precision: str
     preconditioner: str
+    prognostic_state: str
     pytorch_device: str
+    reference_lapse_rate: float
+    reference_state: str
+    reference_temperature: float
     riemann_mach_cutoff: float
     save_state_freq: int
     schar_mountain_height: float

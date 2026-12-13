@@ -5,12 +5,13 @@ from mpi4py import MPI
 
 from tests.unit.mpi_test import MpiTestCase
 from wx_factory.common import Configuration, load_default_schema, readfile
-from wx_factory.common.definitions import heat_capacity_ratio
+from wx_factory.common.definitions import Rd, gravity, heat_capacity_ratio, p0
 from wx_factory.geometry import CubedSphere3D, DFROperators, Metric5D
 from wx_factory.init.euler import pack_euler_state
 from wx_factory.jacobian.euler import _compiled_acoustic_action, _compiled_dfr_derivative, _compiled_volume_actions
 from wx_factory.jacobian.euler_vertical import EulerVerticalLinearization
 from wx_factory.pde.euler_interfaces import low_mach_scales, physical_mach_number, pressure
+from wx_factory.pde.euler_reference import LapseRateReference
 from wx_factory.process_topology import ProcessTopology
 from wx_factory.rhs.rhs_euler import RhsEuler
 from wx_factory.solvers.fgmres import fgmres
@@ -144,7 +145,11 @@ class EulerRhsTestCase(MpiTestCase):
         self.assertTrue(all(decision == decisions[0] for decision in decisions))
 
     def test_partition_actions_and_column_solve_on_terrain(self):
-        for depth in ("shallow", "deep"):
+        variants = [(r, d, "reference") for r in ("none", "lapse_rate") for d in ("shallow", "deep")]
+        variants += [("none", "shallow", "local_hydrostatic"), ("lapse_rate", "deep", "local_hydrostatic")]
+        for reference_state, depth, reconstruction in variants:
+            self.config.reference_state = reference_state
+            self.config.face_reconstruction = reconstruction
             self.config.depth_approx = depth
             geometry = CubedSphere3D(
                 2, 2, 3, 2 * self.topology.num_lines_per_panel, 0.2, 0.1, -0.15, 12000.0, self.topology, self.config
@@ -185,6 +190,170 @@ class EulerRhsTestCase(MpiTestCase):
             scale = self.comm.allreduce(delta.abs().max().item(), op=MPI.MAX)
             self.assertLess(error / scale, 2e-12)
 
+    def test_state_equal_to_the_hydrostatic_reference_has_no_tendency(self):
+        self.config.reference_state = "lapse_rate"
+        for depth in ("shallow", "deep"):
+            with self.subTest(depth=depth):
+                self.config.depth_approx = depth
+                geometry = CubedSphere3D(
+                    2, 2, 3, 2 * self.topology.num_lines_per_panel, 0.2, 0.1, -0.15, 12000.0, self.topology, self.config
+                )
+                geometry.rotation_speed = 7.29212e-5
+                metric = Metric5D(geometry, self.config)
+                metric.build_metric()
+                rhs = RhsEuler(geometry, self.ops, metric, self.topology, self.config)
+                reference = rhs.reference_fields().volume
+                state = torch.zeros_like(self.state)
+                state[0], state[4] = reference.density, reference.rho_theta
+                tendency = rhs(state)
+                scale = self.comm.allreduce(metric.volume.geopotential_gradient.abs().max().item(), op=MPI.MAX)
+                momentum = self.comm.allreduce(tendency[1:4].abs().max().item(), op=MPI.MAX)
+                scalars = self.comm.allreduce((tendency[[0, 4]] / state[[0, 4]]).abs().max().item(), op=MPI.MAX)
+                self.assertLess(momentum / scale, 1e-13)
+                self.assertLess(scalars, 1e-13)
+                # Stored as deviations, the reference is the zero state: no full value is formed
+                # where a cancellation could leave rounding, so the tendency vanishes in any precision.
+                self.config.prognostic_state = "deviation"
+                rhs = RhsEuler(geometry, self.ops, metric, self.topology, self.config)
+                self.config.prognostic_state = "full"
+                tendency = rhs(torch.zeros_like(self.state))
+                self.assertEqual(self.comm.allreduce(tendency.abs().max().item(), op=MPI.MAX), 0.0)
+                # A deviation below the rounding of the full state still acts linearly.
+                profile = torch.sin(geometry.polar[0]) * torch.cos(geometry.polar[1])
+                direction = torch.zeros_like(self.state)
+                direction[0], direction[4] = reference.density * profile, -reference.rho_theta * profile
+                responses, jumps = [], []
+                for amplitude in (1e-6, 1e-18):
+                    responses.append(rhs(amplitude * direction)[1:4] / amplitude)
+                    # The diagnostic reports the jump the solver sees, not one rounded away in the full pressure.
+                    jumps.append(
+                        torch.cat([j.flatten() for j in rhs.diagnostics["interface_pressure_jumps"]]) / amplitude
+                    )
+                for pair in (responses, jumps):
+                    error = self.comm.allreduce((pair[1] - pair[0]).abs().max().item(), op=MPI.MAX)
+                    scale = self.comm.allreduce(pair[0].abs().max().item(), op=MPI.MAX)
+                    self.assertLess(error / scale, 1e-5)
+
+    def test_local_face_reconstruction_balances_an_unmatched_lapse_rate_atmosphere(self):
+        self.config.face_reconstruction = "local_hydrostatic"
+        # A resting 300 K atmosphere is hydrostatic in the effective potential; the global
+        # reference, when present, is the 288.15 K standard atmosphere.
+        rest = LapseRateReference(300.0, 0.0065)(self.metric.volume.geopotential)
+        for reference_state, storage in (("none", "full"), ("lapse_rate", "full"), ("lapse_rate", "deviation")):
+            with self.subTest(reference_state=reference_state, storage=storage):
+                self.config.reference_state, self.config.prognostic_state = reference_state, storage
+                rhs = RhsEuler(self.geom, self.ops, self.metric, self.topology, self.config)
+                state = torch.zeros_like(self.state)
+                state[0], state[4] = rest.density, rest.rho_theta
+                full_state = state.clone()
+                if storage == "deviation":
+                    reference = rhs.reference_fields().volume
+                    state[0] -= reference.density
+                    state[4] -= reference.rho_theta
+                tendency = rhs(state)
+                jumps = max(jump.abs().max().item() for jump in rhs.diagnostics["interface_pressure_jumps"])
+                scalars = (tendency[[0, 4]] / full_state[[0, 4]]).abs().max().item()
+                self.assertLess(self.comm.allreduce(jumps, op=MPI.MAX) / p0, 1e-13)
+                self.assertLess(self.comm.allreduce(scalars, op=MPI.MAX), 1e-13)
+
+    def test_local_face_guard_falls_back_to_isothermal_elements(self):
+        self.config.reference_state, self.config.face_reconstruction = "lapse_rate", "local_hydrostatic"
+        potential = self.metric.volume.geopotential.reshape(-1, self.metric.volume.geopotential.shape[-1])[0]
+        rest = LapseRateReference(300.0, 0.0065)(self.metric.volume.geopotential)
+        full_state = torch.zeros_like(self.state)
+        full_state[0], full_state[4] = rest.density, rest.rho_theta
+        # The first element of each rank cools from 300 K to 60 K with height, which the guard rejects.
+        first = full_state[0].reshape(-1, potential.numel())[0]
+        first *= 1 + 4 * (potential - potential.min()) / (potential.max() - potential.min())
+        for storage in ("full", "deviation"):
+            with self.subTest(storage=storage):
+                self.config.prognostic_state = storage
+                rhs = RhsEuler(self.geom, self.ops, self.metric, self.topology, self.config)
+                state = full_state.clone()
+                if storage == "deviation":
+                    reference = rhs.reference_fields().volume
+                    state[0] -= reference.density
+                    state[4] -= reference.rho_theta
+                # A refit changes the operator, which multistep integrators must see.
+                version = rhs.operator_version
+                rhs.begin_step(state)
+                self.assertEqual(rhs.operator_version, version + 1)
+                tendency = rhs(state)
+                self.assertEqual(rhs.local_faces.isothermal_elements(self.comm), self.comm.size)
+                finite = self.comm.allreduce(bool(torch.isfinite(tendency).all()), op=MPI.LAND)
+                self.assertTrue(finite)
+
+    def test_deviation_storage_matches_full_storage(self):
+        self.config.reference_state = "lapse_rate"
+        for case, reconstruction in ((201, "reference"), (410, "reference"), (201, "local_hydrostatic")):
+            with self.subTest(case=case, reconstruction=reconstruction):
+                self.config.case_number = case
+                self.config.face_reconstruction = reconstruction
+                storages = {}
+                for storage in ("full", "deviation"):
+                    self.config.prognostic_state = storage
+                    storages[storage] = RhsEuler(self.geom, self.ops, self.metric, self.topology, self.config)
+                full_rhs, deviation_rhs = storages["full"], storages["deviation"]
+                state = self.state.clone()
+                state[3] = self.metric.covariant_winds(*(torch.ones_like(state[0]) * w for w in (0, 0, 0.1)))[2]
+                if case == 410:
+                    # A positive log-extrapolated tracer and a mixing-ratio tracer.
+                    state = torch.cat((state, state[4:5] * 1.1, state[0:1] * 0.2))
+                reference = full_rhs.reference_fields().volume
+                deviation = state.clone()
+                deviation[0] -= reference.density
+                deviation[4] -= reference.rho_theta
+                profile = torch.sin(self.geom.polar[0]) * torch.cos(self.geom.polar[1])
+                direction = 0.01 * state * profile
+                direction[1:4] = self.metric.covariant_winds(0.2 * profile, -0.1 * profile, 0.05 * profile)
+                full_linearization = full_rhs.linearize(state)
+                deviation_linearization = deviation_rhs.linearize(deviation)
+                pairs = [
+                    (full_rhs(state), deviation_rhs(deviation)),
+                    (full_linearization(direction), deviation_linearization(direction)),
+                ]
+                if case == 201:
+                    pairs += [
+                        (full_rhs.implicit(state), deviation_rhs.implicit(deviation)),
+                        (
+                            full_rhs.linearize_partitions(state).implicit(direction),
+                            deviation_rhs.linearize_partitions(deviation).implicit(direction),
+                        ),
+                    ]
+                for full, stored in pairs:
+                    error = self.comm.allreduce((full - stored).abs().max().item(), op=MPI.MAX)
+                    scale = self.comm.allreduce(full.abs().max().item(), op=MPI.MAX)
+                    self.assertLess(error / scale, 1e-11)
+
+    def test_resting_state_away_from_the_reference_stays_near_rest(self):
+        def maximum_acceleration(case, reference_state):
+            self.config.case_number, self.config.reference_state = case, reference_state
+            geometry = CubedSphere3D(
+                2, 2, 3, 2 * self.topology.num_lines_per_panel, 0.2, 0.1, -0.15, 12000.0, self.topology, self.config
+            )
+            metric = Metric5D(geometry, self.config)
+            metric.build_metric()
+            rhs = RhsEuler(geometry, self.ops, metric, self.topology, self.config)
+            # The DCMIP 2-0-0 profile at rest, warmer than the standard-atmosphere reference.
+            temperature = 300 - 0.0065 * metric.volume.height
+            state = torch.zeros_like(self.state)
+            state[0] = pressure_from_temperature(temperature) / (Rd * temperature)
+            state[4] = rho_theta_from_pressure(pressure_from_temperature(temperature))
+            tendency = rhs(state)
+            scale = self.comm.allreduce(metric.volume.geopotential_gradient.abs().max().item(), op=MPI.MAX)
+            return self.comm.allreduce(tendency[1:4].abs().max().item(), op=MPI.MAX) / scale
+
+        def pressure_from_temperature(temperature):
+            return p0 * (temperature / 300) ** (gravity / (Rd * 0.0065))
+
+        def rho_theta_from_pressure(value):
+            return p0 / Rd * (value / p0) ** (1 / heat_capacity_ratio)
+
+        # On flat terrain, only truncation remains; a wrong buoyancy would leave about g * rho'/rho.
+        self.assertLess(maximum_acceleration(202, "lapse_rate"), 1e-2)
+        # Over the steep 2-0-1 terrain, the reference removes most of the pressure-gradient error.
+        self.assertLess(maximum_acceleration(201, "lapse_rate"), 0.25 * maximum_acceleration(201, "none"))
+
     def test_common_interface_geometry_matches_both_face_copies(self):
         for depth in ("shallow", "deep"):
             self.config.depth_approx = depth
@@ -206,7 +375,11 @@ class EulerRhsTestCase(MpiTestCase):
                     torch.testing.assert_close(selected, values[common.right], rtol=tolerance, atol=tolerance * scale)
 
     def test_analytic_action_matches_full_rhs_across_panels_and_terrain(self):
-        for depth in ("shallow", "deep"):
+        variants = [(r, d, "reference") for r in ("none", "lapse_rate") for d in ("shallow", "deep")]
+        variants += [("none", "shallow", "local_hydrostatic"), ("lapse_rate", "deep", "local_hydrostatic")]
+        for reference_state, depth, reconstruction in variants:
+            self.config.reference_state = reference_state
+            self.config.face_reconstruction = reconstruction
             self.config.depth_approx = depth
             geometry = CubedSphere3D(
                 2, 2, 3, 2 * self.topology.num_lines_per_panel, 0.2, 0.1, -0.15, 12000.0, self.topology, self.config
@@ -247,6 +420,10 @@ class EulerRhsTestCase(MpiTestCase):
         super().setUp()
         self.config = Configuration(readfile("config/dcmip201_ROSEXP.ini"), load_default_schema())
         self.config.depth_approx = self.depth
+        # Read only when a test enables reference_state = lapse_rate.
+        self.config.reference_temperature, self.config.reference_lapse_rate = 288.15, 0.0065
+        self.config.prognostic_state = "full"
+        self.config.face_reconstruction = "reference"
         self.topology = ProcessTopology(self.context)
         self.geom = CubedSphere3D(
             2, 2, 3, 2 * self.topology.num_lines_per_panel, 0.2, 0.1, -0.15, 12000.0, self.topology, self.config

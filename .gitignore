@@ -9,7 +9,7 @@
 *.so
 
 wx_factory/_version.py
-article/
+article*/
 
 doc/*.pdf
 doc/aux/*

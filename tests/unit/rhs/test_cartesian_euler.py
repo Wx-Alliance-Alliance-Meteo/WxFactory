@@ -36,7 +36,11 @@ class CartesianEulerTestCase(CartesianTestCase):
         volume_weights = torch.einsum("k,j,i->kji", weights, weights, weights).flatten()
         total = (value[[0, 4]] * rhs.metric.volume.volume_jacobian * volume_weights).sum(dim=(1, 2, 3, 4))
         torch.testing.assert_close(total, torch.zeros_like(total), atol=1e-6, rtol=0)
-        # The product-rule vertical transport preserves spatially uniform potential temperature.
+        # The product-rule vertical transport preserves spatially uniform potential temperature with
+        # plain logarithms. A profile whose theta varies, global or element-local, trades this
+        # exactness for a continuous hydrostatic pressure.
+        self.addCleanup(setattr, rhs, "local_faces", rhs.local_faces)
+        rhs.local_faces = None
         state[4] = 300 * state[0]
         value = rhs(state)
         torch.testing.assert_close(value[4], 300 * value[0], atol=1e-9, rtol=1e-12)

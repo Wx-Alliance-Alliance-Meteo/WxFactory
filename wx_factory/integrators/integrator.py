@@ -44,6 +44,20 @@ class Integrator(ABC):
         self.verbose_solver = param.verbose_solver
         self.sim_time = -1.0
         self.failure_flag = 0
+        self._history_version = 0
+
+    def _refresh_history(self, rhs, states, tendencies):
+        """Recompute stored tendencies of previous steps if the operator changed since they were evaluated.
+
+        A multistep formula must see one operator. An RHS that changes between steps, such as a
+        per-step fit or a new terrain, increments operator_version; the stored states are then
+        evaluated again with the current operator.
+        """
+        version = getattr(rhs, "operator_version", 0)
+        if version != self._history_version:
+            for i, state in enumerate(states):
+                tendencies[i] = rhs(state)
+            self._history_version = version
 
     def _initial_exode_step(self, rhs, state, dt):
         """Convert the physical wave rate to a first trial in auxiliary time."""

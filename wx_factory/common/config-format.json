@@ -362,6 +362,46 @@
                     "description": "Vertical transport of rho*theta: the conservative product-rule form, or the flux form, which differentiates the rho*theta flux and misplaces buoyancy at the grid scale (kept for comparison). The partitioned Jacobian supports only product_rule."
                 },
                 {
+                    "name": "reference_state",
+                    "type": "str",
+                    "default": "none",
+                    "selectables": ["none", "lapse_rate"],
+                    "dependency": {"name": "equations", "values": ["euler"]},
+                    "description": "Hydrostatic reference state subtracted from the pressure gradient and gravity: none, or a resting state with temperature reference_temperature - reference_lapse_rate * Phi_e / g, a function of the effective potential. Face states are extrapolated relative to the reference, so a state equal to it has no tendency."
+                },
+                {
+                    "name": "reference_temperature",
+                    "type": "float",
+                    "default": 288.15,
+                    "min": 0.0,
+                    "dependency": {"name": "reference_state", "values": ["lapse_rate"]},
+                    "description": "Temperature of the hydrostatic reference where Phi_e = 0 (K). The default is the standard atmosphere."
+                },
+                {
+                    "name": "reference_lapse_rate",
+                    "type": "float",
+                    "default": 0.0065,
+                    "min": 0.0,
+                    "dependency": {"name": "reference_state", "values": ["lapse_rate"]},
+                    "description": "Temperature lapse rate of the hydrostatic reference (K/m): 0 is isothermal, g/cpd a constant potential temperature. The default is the standard-atmosphere troposphere. The reference temperature must stay positive below the model top."
+                },
+                {
+                    "name": "face_reconstruction",
+                    "type": "str",
+                    "default": "local_hydrostatic",
+                    "selectables": ["local_hydrostatic", "reference"],
+                    "dependency": {"name": "equations", "values": ["euler"]},
+                    "description": "Profile that rho and rho*theta are extrapolated against to the element faces: local_hydrostatic fits and freezes an element-local hydrostatic lapse-rate profile at the start of each time step. For a resting lapse-rate atmosphere whose fit passes the guard, the reconstructed face pressure jump is at roundoff. As a conservative guard, an element whose fitted temperature would fall below half its mean at a node or face uses an isothermal profile instead. The fit is computed in float64 with deviation storage, in the working precision otherwise. A fit that is not finite and positive, which requires an invalid density or rho*theta, stops the run, on GPU at the start of the next step. The volume pressure gradient and buoyancy are unchanged. reference, the behaviour of earlier versions, uses the hydrostatic reference instead (plain logarithms without one)."
+                },
+                {
+                    "name": "prognostic_state",
+                    "type": "str",
+                    "default": "full",
+                    "selectables": ["full", "deviation"],
+                    "dependency": {"name": "reference_state", "values": ["lapse_rate"]},
+                    "description": "Stored density and rho*theta: the full values, or their deviations from the hydrostatic reference. Deviations keep in float32 the perturbations that rounding the full values would lose. Output and restart files hold the full state."
+                },
+                {
                     "name": "jacobian",
                     "type": "str",
                     "default": "analytic",

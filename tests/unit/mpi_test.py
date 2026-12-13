@@ -1,3 +1,4 @@
+import gc
 import time
 import traceback
 import unittest
@@ -67,6 +68,12 @@ class MpiTestResult(WxTestResult):
     def __init__(self, stream, descriptions: str, verbosity: int) -> None:
         super().__init__(stream, descriptions, verbosity)
         self.extra_errors = []
+
+    def startTest(self, test: unittest.TestCase) -> None:
+        # Objects of the previous test are freed here on every rank. Left to the collector, a
+        # Context would leave inference mode at a different moment on each rank, during a test.
+        gc.collect()
+        super().startTest(test)
         self.rank = MPI.COMM_WORLD.rank
         self.verbose = True if self.rank == 0 else False
 

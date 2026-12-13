@@ -65,6 +65,11 @@ def load_tests(test_name: str):
 
     add_test(suite, ShallowWaterRestartTestCase(6, "test_read_restart", "cpu"), test_re)
     add_test(suite, Euler3DRestartTestCase(6, "test_read_restart", "cpu"), test_re)
+    for name in (
+        "test_deviation_storage_restart_continues_the_run",
+        "test_restart_failure_on_one_rank_is_shared_by_all",
+    ):
+        add_test(suite, Euler3DRestartTestCase(6, name, "cpu"), test_re)
 
     add_test(suite, ShallowWaterRestartTestCase(24, "test_read_restart", "cpu", optional=True), test_re)
     add_test(suite, Euler3DRestartTestCase(24, "test_read_restart", "cpu", optional=True), test_re)

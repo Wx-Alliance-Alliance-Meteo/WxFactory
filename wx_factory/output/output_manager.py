@@ -1,3 +1,4 @@
+import math
 import os
 from time import time
 
@@ -75,6 +76,9 @@ class OutputManager:
         )
         self.config_hash = state_params.__hash__() & 0xFFFFFFFFFFFF
 
+        # Maps a stored state to the full float64 physical state; set when the model stores deviations.
+        self.physical_state = None
+
         self.num_writes = 0
         self.num_save_states = 0
         self.num_blockstats = 0
@@ -116,13 +120,20 @@ class OutputManager:
             if step_id * self.config.dt >= self.config.t_end:
                 print(
                     f"WARNING: Won't run any steps, since we will stop at step "
-                    f"{int(torch.ceil(self.config.t_end / self.config.dt))}"
+                    f"{math.ceil(self.config.t_end / self.config.dt)}"
                 )
 
         return Q, step_id
 
     def step(self, Q: torch.Tensor, step_id: int) -> None:
         """Output the result of the latest timestep."""
+        frequencies = (self.config.output_freq, self.config.save_state_freq, self.config.stat_freq)
+        saved_state = Q
+        if self.physical_state is not None and any(f > 0 and step_id % f == 0 for f in frequencies):
+            # Restart files keep the float64 full state, which returns the stored deviation exactly;
+            # diagnostics use the runtime precision of the geometry.
+            saved_state = self.physical_state(Q)
+            Q = saved_state.to(Q.dtype)
         if self.config.output_freq > 0 and (step_id % self.config.output_freq) == 0:
             if self.comm.rank == 0:
                 print(f"=> Writing dynamic output for step {step_id}")
@@ -136,7 +147,7 @@ class OutputManager:
 
         if self.config.save_state_freq > 0 and (step_id % self.config.save_state_freq) == 0:
             t0 = time()
-            total_state = self._gather_field(Q, self.num_dim + 1)
+            total_state = self._gather_field(saved_state, self.num_dim + 1)
             with SingleProcess(self.comm) as s, Conditional(s):
                 save_state(total_state, self.config, self.state_file_name(step_id))
 

@@ -1,4 +1,5 @@
 import sys
+import traceback
 from time import time
 
 import numpy
@@ -13,6 +14,7 @@ from ..init.init_state_vars import init_state_vars
 from ..integrators import Integrator, resolve as _resolve_integrator
 from ..output.input_manager import InputManager
 from ..output.registry import OutputContext, resolve_output
+from ..pde.euler_reference import configured_reference, shift_scalars, stores_deviations
 from ..precondition import PreconditionerContext, resolve_preconditioner
 from ..rhs.rhs_selector import RhsContext, resolve_rhs
 from ..step_hooks import ScharMountainHook, StepHook
@@ -112,6 +114,10 @@ class Simulation:
         )
         operators_double = DFROperators(self.geometry, self.context)
         self.initial_state = init_state_vars(self.geometry, operators_double, self.config, self.step_hooks)
+        self.stores_deviations = self.config.equations == "euler" and stores_deviations(self.config)
+        if self.stores_deviations:
+            # Subtract in float64, before the cast, so that storage rounds only the deviation.
+            self.initial_state.Q = self._stored_state(self.initial_state.Q, torch.float64)
 
         self.context.real_dtype = runtime_dtype
         if runtime_dtype != torch.float64:
@@ -143,6 +149,11 @@ class Simulation:
             if hook.step_to_completion > 0 and self.starting_step > 0:
                 hook.step = min(self.starting_step, hook.step_to_completion)
                 hook.apply(hook.step / hook.step_to_completion)
+        if self.stores_deviations:
+            if self.starting_step > 0:
+                # Restart files hold the full state; the reference follows the restored terrain.
+                self.initial_state.Q = self._stored_state(self.initial_state.Q, runtime_dtype)
+            self.output.physical_state = self._physical_state
 
         self.Q = self.initial_state.Q.clone()
         self.step_id = self.starting_step
@@ -276,6 +287,8 @@ class Simulation:
             if self.rank == 0:
                 print(f"Step {self.step_id} of {self.num_steps + self.starting_step}", flush=True)
 
+            if hasattr(self.rhs.full, "begin_step"):
+                self.rhs.full.begin_step(self.Q)
             self.Q = self.integrator.step(self.Q, self.config.dt)
 
             if self.rank == 0:
@@ -288,9 +301,14 @@ class Simulation:
                 terrain_changed = isinstance(hook, ScharMountainHook) and hook.step < hook.step_to_completion
                 euler_terrain_changed = isinstance(self.initial_state.metric, Metric5D) and terrain_changed
                 if euler_terrain_changed:
+                    if self.stores_deviations:
+                        # The nodal state is kept while the reference moves with the terrain.
+                        full_state = self._physical_state(self.Q)
                     self.rhs.full.invalidate_geometry()
                 self.Q = hook.process(self.Q, self.t)
                 if euler_terrain_changed:
+                    if self.stores_deviations:
+                        self.Q = self._stored_state(full_state, self.Q.dtype)
                     self.rhs.full.refresh_geometry()
                     previous_integrator = self.integrator
                     self.integrator = _resolve_integrator(
@@ -357,26 +375,36 @@ class Simulation:
                 print(f"allowed_pe_counts = {self.allowed_pe_counts}", flush=True)
 
     def _determine_starting_state(self):
-        """Try to load the state for the given starting step and, if successful, swap it with the initial state"""
-        if self.config.starting_step > 0:
-            try:
-                Q, starting_step = self.output.load_state_from_file(
-                    self.config.starting_step, self.initial_state.Q.shape
-                )
-                return Q, starting_step
-            except (FileNotFoundError, ValueError, SystemExit) as e:
-                if self.rank == 0:
-                    print(
-                        f"WARNING: Tried to start from timestep {self.config.starting_step}, but unable"
-                        " to read initial state for that step. Will start from 0 instead."
-                        f"\n{e}"
-                    )
-            # Restart loading crosses file, NumPy, backend, and MPI boundaries. Any failure must
-            # fall back consistently on every rank rather than leave some ranks inside a collective.
-            except Exception as e:  # noqa: BLE001
-                print(f"{self.rank} Fail with other ({type(e)})", flush=True)
+        """Try to load the state for the given starting step and, if successful, swap it with the initial state.
 
-        return self.initial_state.Q, 0
+        All ranks take the same decision: a rank starting over while the others restart would hang
+        at the first collective. A missing or mismatched file starts every rank from step 0; any
+        other failure stops every rank, after the failing rank prints its traceback.
+        """
+        if self.config.starting_step <= 0:
+            return self.initial_state.Q, 0
+        # Only the message is kept: a stored exception would tie this frame, and the simulation, to
+        # its traceback until a garbage collection whose timing differs between ranks.
+        loaded, message, status = None, "", 0
+        try:
+            loaded = self.output.load_state_from_file(self.config.starting_step, self.initial_state.Q.shape)
+        except (FileNotFoundError, ValueError, SystemExit) as e:
+            message, status = str(e), 1
+        except Exception:  # noqa: BLE001
+            message, status = traceback.format_exc(), 2
+            print(f"Rank {self.rank}: loading the restart failed\n{message}", file=sys.stderr, flush=True)
+        status = self.comm.allreduce(status, op=MPI.MAX)
+        if status == 2:
+            raise RuntimeError(f"Restart from step {self.config.starting_step} failed on at least one rank")
+        if status == 1:
+            if self.rank == 0:
+                print(
+                    f"WARNING: Tried to start from timestep {self.config.starting_step}, but unable"
+                    " to read initial state for that step. Will start from 0 instead."
+                    f"\n{message or 'The failure occurred on another rank.'}"
+                )
+            return self.initial_state.Q, 0
+        return loaded
 
     def _create_time_integrator(self, name: str) -> Integrator:
         if self.comm.rank == 0:
@@ -388,6 +416,22 @@ class Simulation:
         if isinstance(self.rhs.full, RhsPrescribedTransport):
             return PrescribedTransportIntegrator(self.config, method, self.rhs.full, context=self.context)
         return method
+
+    def _reference_scalars(self):
+        """Return the float64 reference rho and rho*theta at the volume points of the current terrain."""
+        reference = configured_reference(self.config)
+        state = reference(self.initial_state.metric.volume.geopotential, torch.float64)
+        return state.density, state.rho_theta
+
+    def _stored_state(self, full_state, dtype):
+        """Return the deviation storage of a full state, subtracted in float64 and rounded to dtype."""
+        density, rho_theta = self._reference_scalars()
+        return shift_scalars(full_state.to(torch.float64), density, rho_theta, -1).to(dtype)
+
+    def _physical_state(self, state):
+        """Return the full float64 state of a deviation storage, for output and restart files."""
+        density, rho_theta = self._reference_scalars()
+        return shift_scalars(state.to(torch.float64), density, rho_theta, 1)
 
     def _check_for_nan(self, Q):
         # Reduce on-device so we only transfer a single scalar to the host, and avoid

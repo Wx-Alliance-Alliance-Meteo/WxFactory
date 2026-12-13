@@ -29,12 +29,170 @@ def principal_symbol(state: torch.Tensor, inverse_spatial: torch.Tensor, normal:
     return symbol
 
 
+# Weighted sums of the RHS and of the analytic Jacobian action with face_reconstruction = reference,
+# the default before local_hydrostatic, computed with commit 8785ba22.
+_PREVIOUS_DEFAULT_FINGERPRINTS = {
+    "cartesian": (
+        [-0.00043010430951691026, -4.455343836466817, -8.6340147559905, 25.168945260894034, 0.00013465902412919395],
+        [0.0013958119981684575, -33.77940417084871, 34.03119250356987, 54.19948844850351, -0.06438667849113408],
+    ),
+    "terrain": (
+        [109.63212744257697, 98248.05326100525, 11839.865399692326, -9001.868049017856, -24642.404180537564],
+        [22.010106747013676, 61283.613373781016, -75.70039827653636, 12545.108967417345, -11867.127410892788],
+    ),
+}
+
+
 class EulerTestCase(unittest.TestCase):
     def setUp(self):
         self.state = torch.tensor([1.1, 3.0, -2.0, 1.0, 330.0], dtype=torch.float64)
         basis = torch.tensor([[2.0, 0.3, 0.1], [0.0, 1.5, 0.2], [0.0, 0.0, 0.8]], dtype=torch.float64)
         self.basis = basis
         self.inverse = torch.linalg.inv(basis.T @ basis)
+
+    def test_lapse_rate_reference_is_hydrostatic_in_the_effective_potential(self):
+        from wx_factory.common.definitions import cpd
+        from wx_factory.pde.euler_reference import LapseRateReference
+
+        # Negative potentials occur where the centrifugal part dominates in a deep rotating atmosphere.
+        potential = torch.linspace(-2e4, 2.5e5, 41, dtype=torch.float64)
+        for lapse_rate in (0.0, 0.0065, gravity / cpd):
+            with self.subTest(lapse_rate=lapse_rate):
+                reference = LapseRateReference(300.0, lapse_rate)
+                with torch.enable_grad():
+                    points = potential.clone().requires_grad_(True)
+                    pressure_derivative = torch.autograd.grad(reference(points).pressure.sum(), points)[0]
+                state = reference(potential)
+                density = state.density
+                torch.testing.assert_close(pressure_derivative, -density, rtol=1e-13, atol=0)
+                torch.testing.assert_close(pressure(state.rho_theta), state.pressure, rtol=1e-13, atol=0)
+                temperature = 300.0 - lapse_rate * potential / gravity
+                torch.testing.assert_close(state.pressure / (Rd * density), temperature, rtol=1e-13, atol=0)
+        adiabatic = LapseRateReference(300.0, gravity / cpd)
+        with self.assertRaises(ValueError):
+            adiabatic.check_potential(1.01 * cpd * 300.0)
+
+    def test_previous_default_reconstruction_reproduces_its_results(self):
+        from tests.unit.cartesian_fixture import cartesian_config, cartesian_simulation
+        from tests.unit.rhs.euler_frozen_fixture import frozen_problem
+
+        cases = {}
+        config = cartesian_config()
+        config.face_reconstruction = "reference"
+        simulation = cartesian_simulation(config)
+        generator = torch.Generator().manual_seed(1)
+        state = simulation.Q.clone()
+        state[1:4] = torch.randn(state[1:4].shape, generator=generator, dtype=state.dtype)
+        cases["cartesian"] = (simulation.rhs.full, state, generator)
+        # A sloped terrain-following metric with two vertical elements and a perturbed state.
+        rhs, state, *_ = frozen_problem(elements=4, nodes=4, vertical_elements=2, terrain_slope=0.05)
+        generator = torch.Generator().manual_seed(2)
+        state = state * (1 + 0.01 * torch.randn(state.shape, generator=generator, dtype=state.dtype))
+        cases["terrain"] = (rhs, state, generator)
+
+        for name, (rhs, state, generator) in cases.items():
+            with self.subTest(case=name):
+                direction = torch.randn(state.shape, generator=generator, dtype=state.dtype)
+                direction[[0, 4]] *= 0.01
+                values = (rhs(state), rhs.linearize(state)(direction).reshape(state.shape))
+                for seed, value, expected in zip((3, 4), values, _PREVIOUS_DEFAULT_FINGERPRINTS[name]):
+                    weights = torch.rand(value.shape, generator=torch.Generator().manual_seed(seed), dtype=value.dtype)
+                    for variable in range(5):
+                        total = float((value[variable] * weights[variable]).sum())
+                        scale = float((value[variable] * weights[variable]).abs().sum())
+                        self.assertLessEqual(abs(total - expected[variable]), 1e-12 * scale)
+
+    def test_local_hydrostatic_fit_recovers_lapse_rates_and_guards_its_temperature(self):
+        from wx_factory.common.definitions import cpd
+        from wx_factory.pde.euler_local_reference import (
+            LocalFitGeometry,
+            check_local_profiles,
+            fit_local_hydrostatic,
+            invalid_profile_count,
+            local_fit_geometry,
+            local_profile_fields,
+        )
+        from wx_factory.pde.euler_reference import LapseRateReference
+
+        # Three elements of 8 nodes and 4 face points, spanning 2 km of potential each.
+        generator = torch.Generator().manual_seed(0)
+        base = torch.tensor([[0.0], [3e4], [9e4]], dtype=torch.float64)
+        potential = base + 2e4 * torch.rand((3, 8), generator=generator, dtype=torch.float64)
+        faces = base + 2e4 * torch.rand((3, 4), generator=generator, dtype=torch.float64)
+        geometry = local_fit_geometry(potential, (faces,))
+        geometry32 = LocalFitGeometry(geometry.volume.float(), (geometry.faces[0].float(),), geometry.variance.float())
+        for temperature, lapse_rate in ((300.0, 0.0065), (250.0, 0.0), (300.0, gravity / cpd)):
+            with self.subTest(lapse_rate=lapse_rate):
+                profile = LapseRateReference(temperature, lapse_rate)
+                state = profile(potential)
+                fit = fit_local_hydrostatic(geometry, state.density, state.rho_theta)
+                self.assertEqual(int(fit.isothermal_elements), 0)
+                for offset, points in ((geometry.volume, potential), (geometry.faces[0], faces)):
+                    exact = profile(points)
+                    local, _ = local_profile_fields(
+                        offset, fit.temperature, fit.slope, fit.log_pressure, None, torch.float64
+                    )
+                    expected = torch.stack((exact.density, exact.rho_theta))
+                    torch.testing.assert_close(local, expected, rtol=1e-13, atol=0)
+                # A float32 fit is off by a constant factor per element, which the reconstruction cancels;
+                # within an element its profiles vary from the exact ones by a few units in the last place.
+                fit32 = fit_local_hydrostatic(geometry32, state.density.float(), state.rho_theta.float())
+                for offset, points in ((geometry32.volume, potential), (geometry32.faces[0], faces)):
+                    exact = profile(points)
+                    local, _ = local_profile_fields(offset, *fit32[:3], None, torch.float32)
+                    ratio = local.double() / torch.stack((exact.density, exact.rho_theta))
+                    self.assertLess(float((ratio.amax(dim=-1) - ratio.amin(dim=-1)).max()), 16 * 2.0**-24)
+
+        # A temperature falling from 300 K to 60 K across one element would extrapolate below
+        # half its mean, so that element alone is refitted as isothermal at its mean temperature.
+        state = LapseRateReference(300.0, 0.0065)(potential)
+        density = state.density.clone()
+        density[1] *= 1 + 4 * (potential[1] - potential[1].min()) / (potential[1].max() - potential[1].min())
+        fit = fit_local_hydrostatic(geometry, density, state.rho_theta)
+        self.assertEqual(int(fit.isothermal_elements), 1)
+        self.assertEqual(float(fit.slope[1]), 0.0)
+        self.assertNotEqual(float(fit.slope[0]), 0.0)
+        for offset in (geometry.volume, geometry.faces[0]):
+            local, _ = local_profile_fields(offset, fit.temperature, fit.slope, fit.log_pressure, None, torch.float32)
+            self.assertTrue(bool(torch.isfinite(local).all() and (local > 0).all()))
+        torch.testing.assert_close(
+            local[0, 1] * Rd * fit.temperature[1].float(), pressure(local[1, 1]), rtol=1e-5, atol=0
+        )
+        check_local_profiles(invalid_profile_count(fit, (local,)))
+
+        # A nonpositive density invalidates the fit itself, which stops the run.
+        density[2, 3] = -density[2, 3]
+        fit = fit_local_hydrostatic(geometry, density, state.rho_theta)
+        local, _ = local_profile_fields(
+            geometry.volume, fit.temperature, fit.slope, fit.log_pressure, None, torch.float64
+        )
+        with self.assertRaises(ValueError):
+            check_local_profiles(invalid_profile_count(fit, (local,)))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "needs a GPU")
+    def test_invalid_local_profiles_stop_the_run_at_the_next_refit_on_gpu(self):
+        from wx_factory.pde.euler_reference import LapseRateReference
+        from wx_factory.rhs.rhs_euler import LocalFaceReconstruction
+
+        # Two elements of 8 nodes and 4 face points, in a float32 operator storing the full state.
+        potential = torch.linspace(0.0, 4e4, 16, dtype=torch.float64).reshape(2, 8)
+        faces = potential[:, ::2] + 1e3
+        rest = LapseRateReference(300.0, 0.0065)(potential)
+        state = torch.zeros((5, 2, 8), dtype=torch.float32, device="cuda")
+        state[0], state[4] = rest.density, rest.rho_theta
+        state[0, 1, 3] = -state[0, 1, 3]
+        volume = SimpleNamespace(geopotential=potential.float().cuda())
+        volume.height = volume.geopotential
+        rhs = SimpleNamespace(
+            metric=SimpleNamespace(volume=volume, faces=(SimpleNamespace(geopotential=faces.float().cuda()),)),
+            mid_faces=(slice(None),),
+            stores_deviations=False,
+        )
+        reconstruction = LocalFaceReconstruction()
+        # Reading the invalid count would wait for the GPU, so the check waits for the next refit.
+        reconstruction.fields(rhs, state)
+        with self.assertRaises(ValueError):
+            reconstruction.refit(rhs, state)
 
     def test_schar_sheared_background_balance_and_sponge(self):
         from wx_factory.common.definitions import cpd, p0

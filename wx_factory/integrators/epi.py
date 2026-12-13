@@ -97,6 +97,7 @@ class Epi(Integrator):
             self.solve_exponential = resolve_exponential_solver(self.exponential_solver)
         self.dt = dt
 
+        self._refresh_history(self.rhs, self.previous_Q, self.previous_rhs)
         if len(self.previous_Q) < self.n_prev:
             self.previous_Q.appendleft(Q)
             self.previous_rhs.appendleft(self.rhs(Q))

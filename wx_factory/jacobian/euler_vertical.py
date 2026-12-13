@@ -4,6 +4,7 @@ import torch
 
 from ..common.definitions import heat_capacity_ratio
 from ..pde.euler_interfaces import EulerInterfaceGeometry, pressure
+from ..pde.euler_reference import ReferenceState
 from .block_solve import (
     block_thomas_solve,
     blocks_matvec,
@@ -35,7 +36,9 @@ class EulerVerticalLinearization:
     def __init__(self, rhs, state, *, columns=None):
         self.rhs = rhs
         self.shape = state.shape
-        state = state.reshape((-1,) + rhs.metric.volume.height.shape)
+        stored_state = state.reshape((-1,) + rhs.metric.volume.height.shape)
+        # The blocks linearize about full rho and rho*theta, whichever the RHS stores.
+        state = rhs.full_state(stored_state)
         self.state = state
         dimensions = column_dims(rhs, state)
         self.dimensions = dimensions
@@ -69,7 +72,7 @@ class EulerVerticalLinearization:
             "ijces,cejs->ceis", self.inverse_spatial, self.state_columns[:, :, 1:4]
         )
 
-        state_trace = rhs._extrapolate_direction(state, rhs.extrapolations[2])
+        state_trace = rhs.full_trace(rhs._extrapolate_direction(stored_state, 2), 2)
         rhs._match_pressure_work(fields.raise_velocity(state[1:4]), (state_trace,), (2,))
         self.state_trace = state_interface_to_columns(state_trace, dimensions)[self.column_slice].clone()
         faces = state_interface_to_columns(rhs._vertical_faces(state_trace), dimensions)[self.column_slice].clone()
@@ -80,7 +83,12 @@ class EulerVerticalLinearization:
             [torch.stack([face_columns(face_fields.G_contra[i + 1, j + 1]) for j in range(3)]) for i in range(3)]
         )
         inverse_spatial = inverse_faces[:, :, :, :-1, 1]
-        geopotential = face_columns(face_fields.geopotential)[:, :-1, 1]
+        reference = rhs.reference_fields()
+        if reference is None:
+            geopotential = face_columns(face_fields.geopotential)[:, :-1, 1]
+        else:
+            geopotential = None
+            reference = ReferenceState(*(face_columns(value)[:, :-1, 1] for value in reference.faces[2]))
         face_jacobian = face_columns(face_fields.volume_jacobian)
         jacobian = face_jacobian[:, :-1, 1]
         normal_scale = torch.sqrt(inverse_spatial[2, 2])
@@ -99,6 +107,7 @@ class EulerVerticalLinearization:
             normal_scale=normal_scale,
             normal_row=normal_row,
             wall=wall,
+            reference=reference,
         )
         interface = AcousticLinearization(
             left,
@@ -109,9 +118,14 @@ class EulerVerticalLinearization:
             scalar_indices=rhs.scalar_indices,
             scalar_index=rhs.scalar_index,
         )
-        self.pressure_gradient = self._vertical_derivative(
-            pressure(self.state_columns[:, :, 4]), interface.common_pressure
+        pressure_gradient = self._vertical_derivative(
+            volume_columns(rhs.differentiated_pressure(stored_state)), interface.common_pressure
         )
+        # Base vertical accelerations proportional to 1/rho, including rho_ref/rho Phi_e,3 from the buoyancy.
+        self.density_acceleration = -pressure_gradient / self.state_columns[:, :, 0]
+        if rhs.reference is not None:
+            density_ratio = rhs.reference_fields().volume.density / state[0]
+            self.density_acceleration += volume_columns(density_ratio * fields.geopotential_gradient[2])
         self.vertical_covariant_gradient = torch.stack(
             [
                 self._vertical_derivative(self.state_columns[:, :, j + 1], interface.common_covariant_velocity[j])
@@ -277,7 +291,7 @@ class EulerVerticalLinearization:
 
         pressure_derivative = heat_capacity_ratio * pressure(state_columns[:, :, 4]) / state_columns[:, :, 4]
         diagonal[:, :, 1, :, 4] -= torch.einsum("os,ces->ceos", derivative, pressure_derivative) / rho[:, :, :, None]
-        diagonal[:, :, 1, :, 0] += identity * (self.pressure_gradient / rho.square())[:, :, :, None]
+        diagonal[:, :, 1, :, 0] -= identity * (self.density_acceleration / rho)[:, :, :, None]
         for j in range(3):
             diagonal[:, :, 1, :, j + 1] -= torch.einsum(
                 "os,ces->ceos", derivative, self.contravariant_velocity[:, :, j]

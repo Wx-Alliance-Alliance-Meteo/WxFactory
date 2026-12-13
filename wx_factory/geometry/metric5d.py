@@ -103,6 +103,12 @@ class Metric5DFields:
         cached = getattr(self, "_runtime_horizontal_frame_gradient", None)
         return self.dG_cov[:2, 0, 3] if cached is None else cached
 
+    @property
+    def geopotential_gradient(self) -> Tensor:
+        """Return Phi_e,k = -G_{00,k}/2, k=1,2,3, in reference coordinates."""
+        cached = getattr(self, "_runtime_geopotential_gradient", None)
+        return -self.dG_cov[:, 0, 0] / 2 if cached is None else cached
+
     def raise_velocity(self, relative_covariant: Tensor) -> Tensor:
         spatial_metric = getattr(self, "_transport_G_contra", self.G_contra[1:4, 1:4])
         return spatial_matrix_vector(spatial_metric, relative_covariant)
@@ -119,11 +125,12 @@ class Metric5DFields:
         return torch.einsum("ai...,a...->i...", self.physical_basis, physical)
 
     def cache_frame_derivatives(self) -> None:
-        """Keep the small frame coefficients on-device when the full dG tensor is offloaded."""
+        """Keep the small frame and potential coefficients on-device when the full dG tensor is offloaded."""
         derivatives = self.dG_cov[:, 0, 1:4]
         self._runtime_frame_vorticity = (derivatives - derivatives.transpose(0, 1)).to(self.G_cov.device)
         self._runtime_vertical_frame_gradient = derivatives[2, :2].to(self.G_cov.device).clone()
         self._runtime_horizontal_frame_gradient = derivatives[:2, 2].to(self.G_cov.device).clone()
+        self._runtime_geopotential_gradient = (-self.dG_cov[:, 0, 0] / 2).to(self.G_cov.device)
 
 
 def _gnomonic_metric(x: Tensor, y: Tensor, height: Tensor) -> tuple[Tensor, Tensor]:

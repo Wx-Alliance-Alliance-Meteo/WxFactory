@@ -119,6 +119,40 @@ class EpiTestCase(unittest.TestCase):
                 for coarse, fine in pairwise(errors):
                     self.assertGreater(coarse / fine, 2 ** (order - 0.5))
 
+    def test_multistep_history_follows_an_operator_that_changes_between_steps(self):
+        class SteppedForcingRhs(LinearRhs):
+            """dQ/dt = A Q + g, with g replaced at the start of every step, as a per-step fit does."""
+
+            def __init__(self, matrix):
+                super().__init__(matrix)
+                self.forcing = torch.zeros(matrix.shape[0], dtype=matrix.dtype)
+                self.operator_version = 0
+
+            def __call__(self, state):
+                return super().__call__(state) + self.forcing
+
+            def begin_step(self, step):
+                self.forcing = torch.tensor([0.4 * (-1) ** step, 0.1 * step], dtype=self.matrix.dtype)
+                self.operator_version += 1
+
+        matrix = torch.tensor([[-1.0, 0.2], [0.0, -2.0]], dtype=torch.float64)
+        dt = 0.05
+        for kind, order in ((Epi, 3), (Epi, 4), (EpiStiff, 3), (EpiStiff, 4)):
+            with self.subTest(method=kind.__name__, order=order):
+                rhs = SteppedForcingRhs(matrix)
+                method = self.method(kind, order, rhs)
+                state = torch.tensor([0.3, 0.7], dtype=torch.float64)
+                for step in range(method.n_prev + 2):
+                    rhs.begin_step(step)
+                    start = state.clone()
+                    state = method.step(state, dt)
+                # The operator is linear within a step, so a history evaluated with the current
+                # forcing leaves no remainder and the step is the exact solution of that step's ODE.
+                propagator = torch.matrix_exp(dt * matrix)
+                identity = torch.eye(2, dtype=torch.float64)
+                expected = propagator @ start + torch.linalg.solve(matrix, (propagator - identity) @ rhs.forcing)
+                torch.testing.assert_close(state, expected, rtol=1e-12, atol=1e-14)
+
     def test_prescribed_transport_internal_clock(self):
         from wx_factory.integrators.prescribed_transport import PrescribedTransportIntegrator
 
