@@ -12,7 +12,8 @@ class SDIRKLstable(Integrator):
         self.rhs = rhs_handle
         self.tol = param.tolerance
         self.gmres_restart = param.gmres_restart
-        self.sdirkparam = 1.0 + 1.0 / math.sqrt(2.0)
+        # Of the two L-stable values 1 +/- 1/sqrt(2), this one keeps both stages inside the time step.
+        self.sdirkparam = 1.0 - 1.0 / math.sqrt(2.0)
 
     def SDIRKLstable_system1(self, Q1, Q, dt, rhs):
         return (Q1 - Q) / dt - self.sdirkparam * rhs(Q1)

@@ -199,7 +199,7 @@ class ImplicitIntegratorTestCase(unittest.TestCase):
                 return vector
 
         dt = 0.1
-        gamma = 1 + 1 / 2**0.5
+        gamma = 1 - 1 / 2**0.5
         for method, coefficients in (
             (BackwardEuler, (1 / dt, 1)),
             (CrankNicolson, (1 / dt, 0.5)),
