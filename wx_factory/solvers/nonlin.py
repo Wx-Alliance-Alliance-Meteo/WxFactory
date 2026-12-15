@@ -132,7 +132,10 @@ def newton_krylov(
         )
 
     if terminated and context.comm.rank == 0:
-        print(f"A solution was found after {iteration - 1} steps of the JFNK method.")
+        print(
+            f"A solution was found after {iteration - 1} steps of the JFNK method "
+            f"({linearization.num_iterations} FGMRES iterations in total)."
+        )
         if linearization.failed_solves > 0:
             print(
                 f"WARNING: {linearization.failed_solves} of {iteration - 1} linear solves missed their tolerance",
@@ -219,6 +222,7 @@ class KrylovJacobian:
         self.restart = restart
         self.maxiter_linear = maxiter_linear
         self.preconditioner = preconditioner
+        self.num_iterations = 0
         self.failed_solves = 0
 
         self.x0 = x
@@ -248,7 +252,7 @@ class KrylovJacobian:
         return self.matvec(v)
 
     def solve(self, rhs, tol=0):
-        sol, _, _, _, flag, _ = fgmres(
+        sol, _, _, num_iter, flag, _ = fgmres(
             self,
             rhs,
             tol=tol,
@@ -258,6 +262,7 @@ class KrylovJacobian:
             context=self.context,
             krylov_dtype=self.krylov_dtype,
         )
+        self.num_iterations += num_iter
         if flag != 0:
             self.failed_solves += 1
         return sol
