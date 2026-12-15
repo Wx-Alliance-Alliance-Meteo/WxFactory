@@ -4,7 +4,6 @@ from time import time
 
 import numpy
 import scipy.optimize
-import torch
 
 from ..context import Context
 from .fgmres import fgmres
@@ -26,8 +25,6 @@ def newton_krylov(
     maxiter=None,
     f_tol=None,
     f_rtol=None,
-    x_tol=None,
-    x_rtol=None,
     line_search="armijo",
     context: Context | None = None,
     eta0=1e-3,
@@ -53,17 +50,12 @@ def newton_krylov(
         f_tol = _machine_eps(x0.dtype) ** (1.0 / 3)
     if f_rtol is None:
         f_rtol = numpy.inf
-    if x_tol is None:
-        x_tol = numpy.inf
-    if x_rtol is None:
-        x_rtol = numpy.inf
 
     f0_norm = None
 
     func = lambda z: F(z.reshape(x0.shape)).flatten()
     x = x0.flatten()
 
-    dx = torch.full_like(x, float("inf"))
     Fx = func(x)
     Fx_norm = global_norm(Fx, context=context)
     if not math.isfinite(float(Fx_norm)):
@@ -94,20 +86,14 @@ def newton_krylov(
     for n in range(maxiter):
         iteration += 1
         f_norm = global_inf_norm(Fx, comm=context.comm)
-        x_norm = global_inf_norm(x, comm=context.comm)
-
-        dx_norm = global_inf_norm(dx, comm=context.comm)
 
         residuals.append((f_norm, time() - t_start, 0.0))
 
         if f0_norm is None:
             f0_norm = f_norm
 
-        terminated = (
-            f_norm == 0
-            or (f_norm <= f_tol and f_norm / f_rtol <= f0_norm)
-            and (dx_norm <= x_tol and dx_norm / x_rtol <= x_norm)
-        )
+        # Take at least one step, so that a slowly evolving state still advances.
+        terminated = f_norm == 0 or (n > 0 and f_norm <= f_tol and f_norm / f_rtol <= f0_norm)
 
         if terminated:
             break
@@ -117,7 +103,7 @@ def newton_krylov(
         dx = -linearization.solve(Fx, tol=tol)
 
         if line_search:
-            s, x, Fx, Fx_norm_new = _nonlin_line_search(func, x, Fx, dx, context, line_search)
+            s, x, Fx, Fx_norm_new = _nonlin_line_search(func, x, Fx_norm, dx, context, line_search)
         else:
             s = 1.0
             x = x + dx
@@ -140,35 +126,41 @@ def newton_krylov(
             sys.stdout.write(f"{n:3d}:  |F(x)| = {global_inf_norm(Fx, comm=context.comm):.3e}; step {s}\n")
             sys.stdout.flush()
     else:
-        raise RuntimeError("Newton–Krylov did not converge within the maximum number of iterations")
+        raise RuntimeError(
+            "Newton–Krylov did not converge within the maximum number of iterations "
+            f"({linearization.failed_solves} of {iteration} linear solves missed their tolerance)"
+        )
 
     if terminated and context.comm.rank == 0:
         print(f"A solution was found after {iteration - 1} steps of the JFNK method.")
+        if linearization.failed_solves > 0:
+            print(
+                f"WARNING: {linearization.failed_solves} of {iteration - 1} linear solves missed their tolerance",
+                flush=True,
+            )
 
     return x.reshape(x0.shape), iteration - 1, residuals
 
 
-def _nonlin_line_search(func, x, Fx, dx, context: Context, search_type="armijo", rdiff=1e-8, smin=1e-2):
+def _nonlin_line_search(func, x, Fx_norm, dx, context: Context, search_type="armijo", rdiff=1e-8, smin=1e-2):
     tmp_s = [0]
-    tmp_Fx = [Fx]
-    tmp_phi = [float(global_norm(Fx, context=context)) ** 2]
-    s_norm = float(global_norm(x, context=context)) / float(global_norm(dx, context=context))
+    tmp_Fx = [None]
+    tmp_norm = [Fx_norm]
+    tmp_phi = [float(Fx_norm) ** 2]
 
     def phi(s, store=True):
         if s == tmp_s[0]:
             return tmp_phi[0]
         xt = x + s * dx
         v = func(xt)
-        p = float(global_norm(v, context=context)) ** 2
+        norm = global_norm(v, context=context)
+        p = float(norm) ** 2
         if store:
             tmp_s[0] = s
             tmp_phi[0] = p
             tmp_Fx[0] = v
+            tmp_norm[0] = norm
         return p
-
-    def derphi(s):
-        ds = (abs(s) + s_norm + 1) * rdiff
-        return (phi(s + ds, store=False) - phi(s)) / ds
 
     # linesearch has moved in Scipy 1.14.0
     from packaging import version
@@ -179,6 +171,12 @@ def _nonlin_line_search(func, x, Fx, dx, context: Context, search_type="armijo",
         linesearch_module = scipy.optimize.linesearch
 
     if search_type == "wolfe":
+        s_norm = float(global_norm(x, context=context)) / float(global_norm(dx, context=context))
+
+        def derphi(s):
+            ds = (abs(s) + s_norm + 1) * rdiff
+            return (phi(s + ds, store=False) - phi(s)) / ds
+
         s, _, _ = linesearch_module.scalar_search_wolfe1(phi, derphi, tmp_phi[0], xtol=1e-2, amin=smin)
     elif search_type == "armijo":
         s, _ = linesearch_module.scalar_search_armijo(phi, tmp_phi[0], -tmp_phi[0], amin=smin)
@@ -189,10 +187,10 @@ def _nonlin_line_search(func, x, Fx, dx, context: Context, search_type="armijo",
 
     x = x + s * dx
     if s == tmp_s[0]:
-        Fx = tmp_Fx[0]
+        Fx, Fx_norm = tmp_Fx[0], tmp_norm[0]
     else:
         Fx = func(x)
-    Fx_norm = global_norm(Fx, context=context)
+        Fx_norm = global_norm(Fx, context=context)
 
     return s, x, Fx, Fx_norm
 
@@ -221,6 +219,7 @@ class KrylovJacobian:
         self.restart = restart
         self.maxiter_linear = maxiter_linear
         self.preconditioner = preconditioner
+        self.failed_solves = 0
 
         self.x0 = x
         self.f0 = f
@@ -249,7 +248,7 @@ class KrylovJacobian:
         return self.matvec(v)
 
     def solve(self, rhs, tol=0):
-        sol, *_ = fgmres(
+        sol, _, _, _, flag, _ = fgmres(
             self,
             rhs,
             tol=tol,
@@ -259,6 +258,8 @@ class KrylovJacobian:
             context=self.context,
             krylov_dtype=self.krylov_dtype,
         )
+        if flag != 0:
+            self.failed_solves += 1
         return sol
 
     def update(self, x, f):

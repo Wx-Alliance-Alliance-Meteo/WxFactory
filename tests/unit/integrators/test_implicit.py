@@ -112,6 +112,20 @@ class ImplicitIntegratorTestCase(unittest.TestCase):
                 maxiter=0,
             )
 
+    def test_stagnating_linear_solves_are_reported(self):
+        # GMRES makes no progress on a cyclic shift until its basis spans the whole space.
+        forcing = torch.zeros(32, dtype=torch.float64)
+        forcing[0] = 1
+        with self.assertRaisesRegex(RuntimeError, "3 of 3 linear solves missed their tolerance"):
+            newton_krylov(
+                lambda state: torch.roll(state, 1) - forcing,
+                torch.zeros_like(forcing),
+                context=self.context,
+                f_tol=1e-10,
+                restart=5,
+                maxiter=3,
+            )
+
     def test_analytic_jacobian_is_refreshed_at_newton_iterates(self):
         target = torch.linspace(0.5, 2.0, 32, dtype=torch.float64).reshape(4, 8)
         iterates = []
@@ -174,13 +188,14 @@ class ImplicitIntegratorTestCase(unittest.TestCase):
 
     def test_integrators_prepare_the_preconditioner_for_their_system(self):
         matrix = self.matrix
-        prepared = []
+        prepared, applied = [], []
 
         class Recorder:
             def prepare(self, state, alpha, beta):
                 prepared.append((alpha, beta))
 
             def __call__(self, vector, x0=None, verbose=None):
+                applied.append(True)
                 return vector
 
         dt = 0.1
@@ -200,8 +215,11 @@ class ImplicitIntegratorTestCase(unittest.TestCase):
                 self.assertEqual(prepared, [coefficients])
         prepared.clear()
         integrator = Bdf2(self.config, lambda state: matrix @ state, preconditioner=Recorder(), context=self.context)
-        integrator.step(integrator.step(self.state.clone(), dt), dt)
-        self.assertEqual(prepared, [(1 / dt, 2 / 3)])
+        applied.clear()
+        first = integrator.step(self.state.clone(), dt)
+        self.assertTrue(applied)
+        integrator.step(first, dt)
+        self.assertEqual(prepared, [(1 / dt, 1), (1 / dt, 2 / 3)])
 
 
 if __name__ == "__main__":

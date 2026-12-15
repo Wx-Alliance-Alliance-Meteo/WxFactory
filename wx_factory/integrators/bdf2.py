@@ -16,6 +16,7 @@ class Bdf2(Integrator):
         if self.Qprev is None:
             newQ = working.clone()
             init_dt = dt / self.init_substeps
+            self._prepare_preconditioner(Q, 1 / init_dt, 1)
             for _ in range(self.init_substeps):
 
                 def nonlin_fun(Q_plus, previous=newQ):
@@ -30,6 +31,7 @@ class Bdf2(Integrator):
                     restart=self.gmres_restart,
                     krylov_dtype=Q.dtype,
                     maxiter_linear=10,
+                    preconditioner=self.preconditioner,
                     jacobian=self._newton_jacobian(rhs, init_dt, 1),
                 )
         else:
