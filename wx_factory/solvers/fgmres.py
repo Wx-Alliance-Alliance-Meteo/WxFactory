@@ -181,6 +181,8 @@ def fgmres(
     norm_r = float(global_norm(r, context=context))
 
     residuals.append((norm_r / norm_b, time() - t_start, 0.0))
+    if norm_r == 0.0:
+        return x, norm_r, norm_b, niter, 0, residuals
 
     # Keep the large basis in working precision; float64 bookkeeping protects orthogonality.
     dtype = b.dtype if krylov_dtype is None else krylov_dtype
@@ -251,15 +253,15 @@ def fgmres(
         if verbose > 0 and comm.rank == 0:
             print(f"{prefix}res: {norm_r / norm_b:.2e} (iter {niter})", flush=True)
 
+        if norm_r < tol_relative:
+            return x, norm_r, norm_b, niter, 0, residuals
+
         # All ranks must make the same stagnation decision.
         indices = x != 0
         local_change = torch.max(torch.abs(update[indices] / x[indices])) if indices.any() else x.new_tensor(0.0)
         change = global_inf_norm(local_change, comm=comm)
         if change < 1e-12:
             return x, norm_r, norm_b, niter, -1, residuals
-
-        if norm_r < tol_relative:
-            return x, norm_r, norm_b, niter, 0, residuals
 
         del V, Z
 
