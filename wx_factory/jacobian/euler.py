@@ -451,20 +451,23 @@ class EulerLinearization:
         self.base_relative_curl = rhs.relative_covariant_curl(self.state[1:4], self.common_velocity_traces)
         self.horizontal_vertical_velocity_gradient = None
 
-        vertical, geometry = self.interfaces[2], rhs._static_interfaces()[2]
-        face_mass_flux = interface_trace(geometry.jacobian * vertical.normal_velocity * vertical.upwind_scalars[0], 2)
-        mass_flux = fields.volume_jacobian * self.contravariant_velocity[2] * self.state[0]
-        self.vertical_mass_tendency = (
-            -(apply_op(mass_flux, rhs.derivatives[2]) + apply_op(face_mass_flux, rhs.corrections[2]))
-            / fields.volume_jacobian
-        )
         self.carried = self.state[rhs.carried_scalars] / self.state[0]
-        element_trace = apply_op(self.carried, rhs.extrapolations[2])
-        self.vertical_carried_gradient = apply_op(self.carried, rhs.derivatives[2]) + apply_op(
-            element_trace, rhs.corrections[2]
-        )
-        self.vertical_face_mass_flux = face_mass_flux
-        self.vertical_carried_jump = interface_trace(vertical.upwind_carried, 2) - element_trace
+        if rhs.vertical_product_rule:
+            vertical, geometry = self.interfaces[2], rhs._static_interfaces()[2]
+            face_mass_flux = interface_trace(
+                geometry.jacobian * vertical.normal_velocity * vertical.upwind_scalars[0], 2
+            )
+            mass_flux = fields.volume_jacobian * self.contravariant_velocity[2] * self.state[0]
+            self.vertical_mass_tendency = (
+                -(apply_op(mass_flux, rhs.derivatives[2]) + apply_op(face_mass_flux, rhs.corrections[2]))
+                / fields.volume_jacobian
+            )
+            element_trace = apply_op(self.carried, rhs.extrapolations[2])
+            self.vertical_carried_gradient = apply_op(self.carried, rhs.derivatives[2]) + apply_op(
+                element_trace, rhs.corrections[2]
+            )
+            self.vertical_face_mass_flux = face_mass_flux
+            self.vertical_carried_jump = interface_trace(vertical.upwind_carried, 2) - element_trace
         self._face_work_geometry = tuple(
             (
                 fields.volume_jacobian[interior].contiguous(),
@@ -570,29 +573,31 @@ class EulerLinearization:
                 delta_covariant_velocity = interface(face_left, face_right, velocity_only=True)
             else:
                 _, face_pressure, face_energy, delta_covariant_velocity, face_flux = interface(face_left, face_right)
+                product_rule = direction == 2 and rhs.vertical_product_rule
+                # The product rule replaces the flux divergence of theta and the tracers: only rho's is needed.
+                transported = slice(0, 1) if product_rule else slice(None)
                 scalar_change, p_grad, e_grad, mass_flux_trace = direction_action(
                     derivative_operators[direction],
                     fields.volume_jacobian,
                     delta_contravariant_velocity[direction],
-                    self.scalars,
+                    self.scalars[transported],
                     self.contravariant_velocity[direction],
-                    delta_scalars,
+                    delta_scalars[transported],
                     geometry.jacobian,
-                    face_flux,
+                    face_flux[transported],
                     delta_pressure,
                     face_pressure,
                     delta_energy,
                     face_energy,
                     direction,
                 )
-                if direction == 2 and rhs.vertical_product_rule:
+                if product_rule:
                     if delta_carried is None:
-                        delta_carried = (delta_state[rhs.carried_scalars] - self.carried * delta_state[0]) / base_state[
-                            0
-                        ]
+                        carried_variation = delta_state[rhs.carried_scalars] - self.carried * delta_state[0]
+                        delta_carried = carried_variation / base_state[0]
                     # Extrapolate before the compiled helper, which then holds no matrix product.
                     delta_element_trace = apply_op(delta_carried, rhs.extrapolations[2])
-                    scalar_change[1:] = vertical_carried_scalars(
+                    carried_change = vertical_carried_scalars(
                         derivative_operators[2],
                         delta_state,
                         delta_carried,
@@ -616,6 +621,7 @@ class EulerLinearization:
                         carried_jump=self.vertical_carried_jump,
                         volume_jacobian=fields.volume_jacobian,
                     )
+                    scalar_change = torch.cat((scalar_change, carried_change))
                 scalar_changes.append(scalar_change)
                 pressure_gradient.append(p_grad)
                 energy_gradient.append(e_grad)

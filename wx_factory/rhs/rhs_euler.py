@@ -597,7 +597,7 @@ class RhsEuler:
             )
             common_flux = geometry.jacobian * normal_velocity * scalar_state
             scalar_fluxes.append(interface_trace(common_flux, direction))
-            if direction == 2:
+            if direction == 2 and self.vertical_product_rule:
                 carried_trace = interface_trace(scalar_state[1:] / scalar_state[0], direction)
             pressure_traces.append(interface_trace(common_pressure, direction))
             energy_traces.append(interface_trace(common_energy, direction))
@@ -622,10 +622,21 @@ class RhsEuler:
         volume_jacobian = self.metric.volume.volume_jacobian
         return carried * mass_tendency - state[0] * vertical_velocity * gradient - penalty / volume_jacobian
 
-    def _apply_vertical_product_rule(self, scalar_tendency, *arguments):
-        """Replace the vertical flux divergences of rho*theta and the tracers by the product-rule form."""
-        if self.vertical_product_rule:
-            scalar_tendency[1:] = self._vertical_carried_tendency(*arguments)
+    def _scalar_tendency(self, direction, full, scalars, velocity, scalar_trace, carried_trace):
+        """Transport of the scalars along one direction, with the vertical product rule for rho*theta and the tracers."""
+        product_rule = direction == 2 and self.vertical_product_rule
+        # The product rule replaces the flux divergence of theta and the tracers: only rho's is needed.
+        transported = slice(0, 1) if product_rule else slice(None)
+        volume_jacobian = self.metric.volume.volume_jacobian
+        volume_flux = volume_jacobian * velocity * scalars[transported]
+        divergence = apply_op(volume_flux, self.derivatives[direction]) + apply_op(
+            scalar_trace[transported], self.corrections[direction]
+        )
+        tendency = -divergence / volume_jacobian
+        if product_rule:
+            carried = self._vertical_carried_tendency(full, velocity, tendency[0], carried_trace, scalar_trace[0])
+            tendency = torch.cat((tendency, carried))
+        return tendency
 
     def _curl_derivatives(self, covariant: Tensor, velocity_traces: tuple[Tensor, ...], derivative_operators=None):
         """Batch only the two off-diagonal velocity derivatives needed in each direction."""
@@ -696,12 +707,9 @@ class RhsEuler:
             return apply_op(value, self.derivatives[2]) + apply_op(common, self.corrections[2])
 
         result = torch.zeros_like(state)
-        flux = fields.volume_jacobian * contravariant_velocity[2] * full[self.scalar_index]
-        scalar_tendency = -derivative(flux, scalar_traces[0]) / fields.volume_jacobian
-        self._apply_vertical_product_rule(
-            scalar_tendency, full, contravariant_velocity[2], scalar_tendency[0], carried_trace, scalar_traces[0][0]
+        result[self.scalar_index] = self._scalar_tendency(
+            2, full, full[self.scalar_index], contravariant_velocity[2], scalar_traces[0], carried_trace
         )
-        result[self.scalar_index] = scalar_tendency
         energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
         if self.reference is None:
             energy = energy + fields.geopotential
@@ -742,16 +750,9 @@ class RhsEuler:
         scalar_tendency = torch.zeros_like(scalars)
         pressure_gradient, energy_gradient = [], []
         for direction in range(2 if explicit else 3):
-            volume_flux = fields.volume_jacobian * contravariant_velocity[direction] * scalars
-            divergence = apply_op(volume_flux, self.derivatives[direction]) + apply_op(
-                scalar_fluxes[direction], self.corrections[direction]
+            scalar_tendency += self._scalar_tendency(
+                direction, full, scalars, contravariant_velocity[direction], scalar_fluxes[direction], carried_trace
             )
-            scalar_change = -divergence / fields.volume_jacobian
-            if direction == 2:
-                self._apply_vertical_product_rule(
-                    scalar_change, full, contravariant_velocity[2], scalar_change[0], carried_trace, scalar_fluxes[2][0]
-                )
-            scalar_tendency += scalar_change
             pressure_gradient.append(
                 apply_op(thermodynamic_pressure, self.derivatives[direction])
                 + apply_op(pressure_traces[direction], self.corrections[direction])

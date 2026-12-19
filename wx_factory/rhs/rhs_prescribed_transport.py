@@ -33,7 +33,8 @@ class RhsPrescribedTransport:
         )
         self.vertical_product_rule = config.vertical_transport_form == "product_rule"
         self.density, _ = dcmip_prescribed_rho_theta(geometry)
-        self.vertical_face_density = self._extrapolate_density()
+        # Extrapolate the density like the tracer densities, so that a uniform mixing ratio stays uniform.
+        self.vertical_face_density = self._vertical_faces(apply_op(self.density, self.ops.extrap_z))
 
     @property
     def derivatives(self):
@@ -141,16 +142,6 @@ class RhsPrescribedTransport:
         prescribed[1:4] = self.metric.volume.lower_velocity(self.wind(self.metric.volume, time / self.period))
         return prescribed
 
-    def _extrapolate_density(self):
-        """Extrapolate the density like the tracer densities, so that a uniform mixing ratio stays uniform."""
-        trace = apply_op(self.density, self.ops.extrap_z)
-        width = self.geom.itf_size
-        face = trace.new_empty(self.metric.faces[2].height.shape)
-        face[self.mid_faces[2]] = trace
-        face[0, :, :, width:] = face[1, :, :, :width]
-        face[-1, :, :, :width] = face[-2, :, :, width:]
-        return face
-
     def _traces(self, state):
         traces = [apply_op(state, operator) for operator in (self.ops.extrap_x, self.ops.extrap_y, self.ops.extrap_z)]
         width = self.geom.itf_size
@@ -163,16 +154,24 @@ class RhsPrescribedTransport:
             flip_dim=(-3, -1),
         )
         faces = []
-        for fields, trace, interior in zip(self.metric.faces, traces, self.mid_faces):
+        for fields, trace, interior in zip(self.metric.faces[:2], traces[:2], self.mid_faces[:2]):
             face = state.new_zeros((state.shape[0],) + fields.height.shape)
             face[interior] = trace
             faces.append(face)
+        faces.append(self._vertical_faces(traces[2]))
         south, north, west, east = request.wait()
         faces[0][..., 0, width:], faces[0][..., -1, :width] = west, east
         faces[1][..., 0, :, width:], faces[1][..., -1, :, :width] = south, north
-        faces[2][..., 0, :, :, width:] = faces[2][..., 1, :, :, :width]
-        faces[2][..., -1, :, :, :width] = faces[2][..., -2, :, :, width:]
         return faces
+
+    def _vertical_faces(self, trace):
+        """Place the vertical element traces on the faces, mirrored across the model bottom and top."""
+        width = self.geom.itf_size
+        face = trace.new_zeros(trace.shape[:-4] + self.metric.faces[2].height.shape)
+        face[self.mid_faces[2]] = trace
+        face[..., 0, :, :, width:] = face[..., 1, :, :, :width]
+        face[..., -1, :, :, :width] = face[..., -2, :, :, width:]
+        return face
 
     def _velocities(self, state, faces, derivative=False):
         values = []
