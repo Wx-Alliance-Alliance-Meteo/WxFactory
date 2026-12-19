@@ -25,9 +25,10 @@ class PrescribedTransportTestCase(MpiTestCase):
         self.mode.__exit__(None, None, None)
         self.environment.stop()
 
-    def simulation(self, case):
+    def simulation(self, case, vertical_transport_form="product_rule"):
         config = Configuration(readfile("config/dcmip21.ini"), load_default_schema())
         config.case_number = case
+        config.vertical_transport_form = vertical_transport_form
         config.advection_only = case in (11, 12, 13)
         config.enable_schar_mountain = False
         config.num_elements_horizontal = 1 if case == 41 else 2
@@ -42,8 +43,8 @@ class PrescribedTransportTestCase(MpiTestCase):
         return Simulation(config, context=self.context, quiet=True)
 
     def test_prescribed_winds_and_tracer_jacobian(self):
-        for case in (11, 12, 13):
-            sim = self.simulation(case)
+        for case, form in ((11, "product_rule"), (12, "product_rule"), (12, "flux"), (13, "product_rule")):
+            sim = self.simulation(case, form)
             rhs = sim.rhs.full
             state = sim.Q.clone()
             for clock in (0.0, 0.137, 0.52):

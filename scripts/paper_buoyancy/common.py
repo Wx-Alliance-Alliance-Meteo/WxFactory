@@ -65,8 +65,8 @@ PLOT_STYLE = {
 class DirectProductRuleRhs(RhsEuler):
     """Direct product-rule form, which does not conserve rho*theta (Sect. 5.1 of the paper)."""
 
-    def _vertical_rho_theta_tendency(self, state, vertical_velocity, mass_tendency, theta_trace, mass_flux_trace):
-        theta = state[4] / state[0]
+    def _vertical_carried_tendency(self, state, vertical_velocity, mass_tendency, theta_trace, mass_flux_trace):
+        theta = state[4:5] / state[0]
         theta_gradient = apply_op(theta, self.derivatives[2]) + apply_op(theta_trace, self.corrections[2])
         return theta * mass_tendency - state[0] * vertical_velocity * theta_gradient
 
@@ -79,7 +79,7 @@ class DirectProductRuleRhs(RhsEuler):
 def paper_configuration(form: str, options: dict[str, dict]) -> Configuration:
     """Combine the options of one experiment with those common to the whole paper."""
     sections = {name: dict(PAPER_OPTIONS.get(name, {})) for name in PAPER_OPTIONS | options}
-    sections["Spatial_discretization"]["vertical_rho_theta_form"] = FORMS[form]
+    sections["Spatial_discretization"]["vertical_transport_form"] = FORMS[form]
     for name, values in options.items():
         sections[name].update(values)
     text = "\n".join(

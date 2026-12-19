@@ -89,7 +89,7 @@ def frozen_problem(elements=24, nodes=4, length=80000.0, speed=20.0, vertical_el
         case_number=0,
         riemann_mach_cutoff=0.3,
         vertical_boundary="wall",
-        vertical_rho_theta_form="product_rule",
+        vertical_transport_form="product_rule",
         reference_state="none",
         face_reconstruction="reference",
     )

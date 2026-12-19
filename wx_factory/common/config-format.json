@@ -354,12 +354,12 @@
                     "description": "Mach floor in the velocity-jump pressure dissipation factor M0*(2-M0). The pressure-jump velocity correction is unscaled."
                 },
                 {
-                    "name": "vertical_rho_theta_form",
+                    "name": "vertical_transport_form",
                     "type": "str",
                     "default": "product_rule",
                     "selectables": ["product_rule", "flux"],
                     "dependency": {"name": "equations", "values": ["euler"]},
-                    "description": "Vertical transport of rho*theta: the conservative product-rule form, or the flux form, which differentiates the rho*theta flux and misplaces buoyancy at the grid scale (kept for comparison). The partitioned Jacobian supports only product_rule."
+                    "description": "Vertical transport of rho*theta and of the tracer densities rho*q: the conservative product-rule form, or the flux form, which differentiates the rho*q flux and misplaces buoyancy at the grid scale (kept for comparison). Applies also to the prescribed-wind advection of cases 11 to 13. The partitioned Jacobian supports only product_rule."
                 },
                 {
                     "name": "reference_state",

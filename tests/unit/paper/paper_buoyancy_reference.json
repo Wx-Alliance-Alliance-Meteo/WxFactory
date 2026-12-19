@@ -48,7 +48,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "flux"
+    "Spatial_discretization.vertical_transport_form": "flux"
    },
    "conservative": {
     "Device.pytorch_device": "cpu",
@@ -97,7 +97,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    },
    "direct": {
     "Device.pytorch_device": "cpu",
@@ -146,7 +146,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    }
   },
   "linear_gravity_wave": {
@@ -197,7 +197,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "flux"
+    "Spatial_discretization.vertical_transport_form": "flux"
    },
    "conservative": {
     "Device.pytorch_device": "cpu",
@@ -246,7 +246,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    },
    "direct": {
     "Device.pytorch_device": "cpu",
@@ -295,7 +295,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    }
   },
   "bubble": {
@@ -345,7 +345,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "flux"
+    "Spatial_discretization.vertical_transport_form": "flux"
    },
    "conservative": {
     "Device.pytorch_device": "cpu",
@@ -393,7 +393,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    },
    "direct": {
     "Device.pytorch_device": "cpu",
@@ -441,7 +441,7 @@
     "Preconditioning.preconditioner": "none",
     "Preconditioning.verbose_precond": 0,
     "Post_processing.enable_schar_mountain": false,
-    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+    "Spatial_discretization.vertical_transport_form": "product_rule"
    }
   }
  },

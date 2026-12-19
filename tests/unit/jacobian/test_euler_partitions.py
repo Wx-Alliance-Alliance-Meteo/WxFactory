@@ -53,6 +53,30 @@ class EulerPartitionTestCase(unittest.TestCase):
                 for row in range(state.shape[0]):
                     self.assertLess(residual[row].abs().max().item(), 1e-10 * delta[row].abs().max().item())
 
+    def test_tracers_follow_the_vertical_transport_form(self):
+        tendencies = {}
+        for form in ("product_rule", "flux"):
+            with self.subTest(form=form):
+                rhs, state, delta = self.problem()
+                config = copy(rhs.config)
+                config.case_number = 410
+                config.vertical_transport_form = form
+                rhs = RhsEuler(rhs.geom, rhs.ops, rhs.metric, rhs.ptopo, config)
+                profile = torch.linspace(0, 1, state[0].numel(), dtype=state.dtype).reshape_as(state[0])
+                # The first tracer has the mixing ratio theta, so it must be transported exactly as rho*theta.
+                state = torch.cat((state, torch.stack((state[4], state[0] * profile * 1e-6))))
+                delta = torch.cat((delta, torch.stack((delta[4], state[0] * (0.2 - profile) * 1e-6))))
+                tendencies[form] = rhs(state)
+                torch.testing.assert_close(tendencies[form][5], tendencies[form][4], rtol=1e-13, atol=0)
+                epsilon = 1e-3
+                expected = (rhs(state + epsilon * delta) - rhs(state - epsilon * delta)) / (2 * epsilon)
+                actual = rhs.linearize(state)(delta).reshape_as(state)
+                for row in (5, 6):
+                    scale = actual[row].abs().max().item()
+                    self.assertLess((actual[row] - expected[row]).abs().max().item() / scale, 2e-5)
+        torch.testing.assert_close(tendencies["flux"][:4], tendencies["product_rule"][:4], rtol=0, atol=0)
+        self.assertGreater((tendencies["flux"][6] - tendencies["product_rule"][6]).abs().max().item(), 0.0)
+
     def test_periodic_column_solve_matches_dense_system(self):
         generator = torch.Generator().manual_seed(18)
         for elements in (1, 2, 5):
@@ -124,7 +148,7 @@ class EulerPartitionTestCase(unittest.TestCase):
     def test_full_rhs_and_partitions_match_component_equations(self):
         rhs, state, _ = self.problem(nodes=5)
         fields = rhs.metric.volume
-        scalar_faces, pressure_faces, energy_faces, velocity_faces, theta_faces = rhs._interface_data(
+        scalar_faces, pressure_faces, energy_faces, velocity_faces, theta_trace = rhs._interface_data(
             rhs._faces_with_neighbours(rhs._extrapolate(state))
         )
 
@@ -154,7 +178,7 @@ class EulerPartitionTestCase(unittest.TestCase):
             if i == 2:
                 theta = state[4] / state[0]
                 element_trace = apply_op(theta, rhs.extrapolations[2])
-                penalty = apply_op(scalar_faces[2][0] * (theta_faces[2] - element_trace), rhs.corrections[2])
+                penalty = apply_op(scalar_faces[2][0] * (theta_trace[0] - element_trace), rhs.corrections[2])
                 tendency[1] = theta * tendency[0] - state[0] * velocity[2] * derivative(theta, element_trace, 2)
                 tendency[1] -= penalty / fields.volume_jacobian
                 implicit[[0, 4]] = tendency

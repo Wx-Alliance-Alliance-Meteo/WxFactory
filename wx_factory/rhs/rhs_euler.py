@@ -188,9 +188,10 @@ class RhsEuler:
         if config.case_number in (41, 410, 411, 412, 413):
             self.scalar_indices += [5, 6]
             self.log_scalar_indices += [5]
-        self.rho_theta_position = self.scalar_indices.index(4)
-        # The flux form keeps the rho*theta flux divergence computed with the other scalars.
-        self.product_rule_rho_theta = config.vertical_rho_theta_form == "product_rule"
+        # State components rho*q carried by the mass flux: q is theta, then the tracers.
+        self.carried_scalars = slice(4, self.scalar_indices[-1] + 1)
+        # The flux form keeps the vertical divergences of rho*theta and the tracers computed with that of rho.
+        self.vertical_product_rule = config.vertical_transport_form == "product_rule"
         # Reuse device indices instead of uploading Python lists on each action.
         self.scalar_index = torch.tensor(self.scalar_indices, dtype=torch.long, device=metric.volume.height.device)
         self.log_scalar_index = torch.tensor(
@@ -560,7 +561,8 @@ class RhsEuler:
 
     def _interface_data(self, full_faces: tuple[Tensor, ...], directions=(0, 1, 2)):
         scalar_fluxes, pressure_traces, energy_traces = [], [], []
-        jumps, normal_velocities, velocity_traces, theta_traces = [], [], [], []
+        jumps, normal_velocities, velocity_traces = [], [], []
+        carried_trace = None
         for direction, state in zip(directions, full_faces):
             geometry = self._static_interfaces()[direction]
             state_left, state_right = state[geometry.left], state[geometry.right]
@@ -595,7 +597,8 @@ class RhsEuler:
             )
             common_flux = geometry.jacobian * normal_velocity * scalar_state
             scalar_fluxes.append(interface_trace(common_flux, direction))
-            theta_traces.append(interface_trace(scalar_state[self.rho_theta_position] / scalar_state[0], direction))
+            if direction == 2:
+                carried_trace = interface_trace(scalar_state[1:] / scalar_state[0], direction)
             pressure_traces.append(interface_trace(common_pressure, direction))
             energy_traces.append(interface_trace(common_energy, direction))
             velocity_traces.append(interface_trace(common_covariant_velocity, direction))
@@ -604,20 +607,25 @@ class RhsEuler:
             normal_velocities.append(normal_velocity / geometry.normal_scale)
         self.diagnostics["interface_pressure_jumps"] = tuple(jumps)
         self.diagnostics["interface_normal_winds"] = tuple(normal_velocities)
-        return scalar_fluxes, pressure_traces, energy_traces, velocity_traces, theta_traces
+        return scalar_fluxes, pressure_traces, energy_traces, velocity_traces, carried_trace
 
-    def _vertical_rho_theta_tendency(self, state, vertical_velocity, mass_tendency, theta_trace, mass_flux_trace):
-        """Advect theta within each element and apply a face-mass-flux penalty.
+    def _vertical_carried_tendency(self, state, vertical_velocity, mass_tendency, carried_trace, mass_flux_trace):
+        """Advect q (theta and the tracers) within each element and apply a face-mass-flux penalty.
 
-        Direct theta advection avoids subtracting scalar flux divergences via a discrete product rule.
+        Direct advection of q avoids subtracting scalar flux divergences via a discrete product rule.
         Weighting the upwind correction by the common mass flux makes it vanish at zero face wind.
         """
-        theta = state[4] / state[0]
-        element_trace = apply_op(theta, self.extrapolations[2])
-        theta_gradient = apply_op(theta, self.derivatives[2]) + apply_op(element_trace, self.corrections[2])
-        penalty = apply_op(mass_flux_trace * (theta_trace - element_trace), self.corrections[2])
+        carried = state[self.carried_scalars] / state[0]
+        element_trace = apply_op(carried, self.extrapolations[2])
+        gradient = apply_op(carried, self.derivatives[2]) + apply_op(element_trace, self.corrections[2])
+        penalty = apply_op(mass_flux_trace * (carried_trace - element_trace), self.corrections[2])
         volume_jacobian = self.metric.volume.volume_jacobian
-        return theta * mass_tendency - state[0] * vertical_velocity * theta_gradient - penalty / volume_jacobian
+        return carried * mass_tendency - state[0] * vertical_velocity * gradient - penalty / volume_jacobian
+
+    def _apply_vertical_product_rule(self, scalar_tendency, *arguments):
+        """Replace the vertical flux divergences of rho*theta and the tracers by the product-rule form."""
+        if self.vertical_product_rule:
+            scalar_tendency[1:] = self._vertical_carried_tendency(*arguments)
 
     def _curl_derivatives(self, covariant: Tensor, velocity_traces: tuple[Tensor, ...], derivative_operators=None):
         """Batch only the two off-diagonal velocity derivatives needed in each direction."""
@@ -680,7 +688,7 @@ class RhsEuler:
         trace = self._extrapolate_direction(state, 2)
         self._match_pressure_work(contravariant_velocity, (trace,), (2,))
         faces = self._vertical_faces(trace)
-        scalar_traces, pressure_traces, energy_traces, velocity_traces, theta_traces = self._interface_data(
+        scalar_traces, pressure_traces, energy_traces, velocity_traces, carried_trace = self._interface_data(
             (faces,), (2,)
         )
 
@@ -690,10 +698,9 @@ class RhsEuler:
         result = torch.zeros_like(state)
         flux = fields.volume_jacobian * contravariant_velocity[2] * full[self.scalar_index]
         scalar_tendency = -derivative(flux, scalar_traces[0]) / fields.volume_jacobian
-        if self.product_rule_rho_theta:
-            scalar_tendency[self.rho_theta_position] = self._vertical_rho_theta_tendency(
-                full, contravariant_velocity[2], scalar_tendency[0], theta_traces[0], scalar_traces[0][0]
-            )
+        self._apply_vertical_product_rule(
+            scalar_tendency, full, contravariant_velocity[2], scalar_tendency[0], carried_trace, scalar_traces[0][0]
+        )
         result[self.scalar_index] = scalar_tendency
         energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
         if self.reference is None:
@@ -713,8 +720,8 @@ class RhsEuler:
     def linearize_partitions(self, state: Tensor):
         from ..jacobian.euler_vertical import EulerPartitionLinearization
 
-        if not self.product_rule_rho_theta:
-            raise NotImplementedError("the partitioned Jacobian supports only vertical_rho_theta_form = product_rule")
+        if not self.vertical_product_rule:
+            raise NotImplementedError("the partitioned Jacobian supports only vertical_transport_form = product_rule")
         return EulerPartitionLinearization(self, state)
 
     def __call__(self, state: Tensor, *, explicit=False) -> Tensor:
@@ -725,7 +732,7 @@ class RhsEuler:
         contravariant_velocity = fields.raise_velocity(state[1:4])
         traces = self._extrapolate(state, contravariant_velocity)
         full_faces = self._faces_with_neighbours(traces)
-        scalar_fluxes, pressure_traces, energy_traces, velocity_traces, theta_traces = self._interface_data(full_faces)
+        scalar_fluxes, pressure_traces, energy_traces, velocity_traces, carried_trace = self._interface_data(full_faces)
         thermodynamic_pressure = self.differentiated_pressure(state)
         mechanical_energy = (state[1:4] * contravariant_velocity).sum(dim=0) / 2
         if self.reference is None:
@@ -740,9 +747,9 @@ class RhsEuler:
                 scalar_fluxes[direction], self.corrections[direction]
             )
             scalar_change = -divergence / fields.volume_jacobian
-            if direction == 2 and self.product_rule_rho_theta:
-                scalar_change[self.rho_theta_position] = self._vertical_rho_theta_tendency(
-                    full, contravariant_velocity[2], scalar_change[0], theta_traces[2], scalar_fluxes[2][0]
+            if direction == 2:
+                self._apply_vertical_product_rule(
+                    scalar_change, full, contravariant_velocity[2], scalar_change[0], carried_trace, scalar_fluxes[2][0]
                 )
             scalar_tendency += scalar_change
             pressure_gradient.append(

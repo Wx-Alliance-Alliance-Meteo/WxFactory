@@ -74,7 +74,7 @@ def _compiled_volume_actions():
         _prepare_volume_5var,
         _finalize_trace_5var,
         _direction_action,
-        _vertical_rho_theta,
+        _vertical_carried_scalars,
         _momentum_action,
     )
     return tuple(_compile_action(action, "volume") for action in actions)
@@ -110,7 +110,7 @@ def _prepare_volume(inverse_spatial, delta_state, pressure, state, velocity):
     return delta_velocity, delta_pressure, delta_energy
 
 
-def _prepare_volume_5var(inverse_spatial, volume_jacobian, delta_state, pressure, state, velocity, theta):
+def _prepare_volume_5var(inverse_spatial, volume_jacobian, delta_state, pressure, state, velocity, carried):
     """Prepare nodal variations and face extrapolation inputs for Euler without tracers."""
     delta_velocity = spatial_matrix_vector(inverse_spatial, delta_state[1:4])
     delta_pressure = heat_capacity_ratio * pressure * delta_state[4] / state[4]
@@ -126,8 +126,8 @@ def _prepare_volume_5var(inverse_spatial, volume_jacobian, delta_state, pressure
         )
     )
     work_flux = volume_jacobian * delta_velocity
-    delta_theta = (delta_state[4] - theta * delta_state[0]) / state[0]
-    return delta_velocity, delta_pressure, delta_energy, delta_scalars, extrap_input, work_flux, delta_theta
+    delta_carried = (delta_state[4:] - carried * delta_state[0]) / state[0]
+    return delta_velocity, delta_pressure, delta_energy, delta_scalars, extrap_input, work_flux, delta_carried
 
 
 def _finalize_trace_5var(raw_trace, base_trace, work_flux_trace, face_jacobian, inverse_row, direction: int):
@@ -167,41 +167,41 @@ def _direction_action(
     return scalar_change, pressure_grad, energy_grad, None
 
 
-def _vertical_rho_theta(
+def _vertical_carried_scalars(
     operator,
     delta_state,
-    delta_theta,
+    delta_carried,
     delta_element_trace,
     delta_left_rho,
-    delta_left_rho_theta,
+    delta_left_scalars,
     delta_right_rho,
-    delta_right_rho_theta,
+    delta_right_scalars,
     upwind,
-    upwind_theta,
+    upwind_carried,
     upwind_rho,
     delta_mass_tendency,
     delta_velocity,
     delta_mass_flux_trace,
     *,
     rho,
-    theta,
+    carried,
     velocity,
     mass_tendency,
-    theta_gradient,
+    carried_gradient,
     mass_flux_trace,
-    theta_jump,
+    carried_jump,
     volume_jacobian,
 ):
-    """Linearize vertical theta advection and its face-mass-flux penalty."""
+    """Linearize the vertical advection of theta and the tracers, and its face-mass-flux penalty."""
     delta_rho = torch.where(upwind, delta_left_rho, delta_right_rho)
-    delta_rho_theta = torch.where(upwind, delta_left_rho_theta, delta_right_rho_theta)
-    delta_theta_trace = interface_trace((delta_rho_theta - upwind_theta * delta_rho) / upwind_rho, 2)
-    delta_penalty = delta_mass_flux_trace * theta_jump + mass_flux_trace * (delta_theta_trace - delta_element_trace)
+    delta_scalars = torch.where(upwind, delta_left_scalars, delta_right_scalars)
+    delta_carried_trace = interface_trace((delta_scalars - upwind_carried * delta_rho) / upwind_rho, 2)
+    delta_penalty = delta_mass_flux_trace * carried_jump + mass_flux_trace * (delta_carried_trace - delta_element_trace)
     return (
-        delta_theta * mass_tendency
-        + theta * delta_mass_tendency
-        - (delta_state[0] * velocity + rho * delta_velocity) * theta_gradient
-        - rho * velocity * _apply_dfr_derivative(operator, delta_theta, delta_element_trace)
+        delta_carried * mass_tendency
+        + carried * delta_mass_tendency
+        - (delta_state[0] * velocity + rho * delta_velocity) * carried_gradient
+        - rho * velocity * _apply_dfr_derivative(operator, delta_carried, delta_element_trace)
         - _apply_dfr_lifting(operator, delta_penalty) / volume_jacobian
     )
 
@@ -335,18 +335,17 @@ class AcousticLinearization:
         self.normal_velocity = normal_velocity
         self.upwind = normal_velocity >= 0
         self.upwind_scalars = torch.where(self.upwind[None], left[self.scalar_index], right[self.scalar_index])
-        self.rho_theta_position = self.scalar_indices.index(4)
-        self.upwind_theta = self.upwind_scalars[self.rho_theta_position] / self.upwind_scalars[0]
+        # Only vertical transport needs the upwind theta and tracer mixing ratios.
+        self.upwind_carried = self.upwind_scalars[1:] / self.upwind_scalars[0] if direction == 2 else None
         self.common_contravariant_velocity = spatial_matrix_vector(self.inverse_spatial, self.common_covariant_velocity)
 
     def __call__(self, delta_left, delta_right, *, velocity_only=False):
         return _compiled_acoustic_action()(self, delta_left, delta_right, velocity_only=velocity_only)
 
-    def delta_upwind_theta(self, delta_left, delta_right):
-        """Linearize the potential-temperature trace with the upwind side held fixed."""
-        delta_rho = torch.where(self.upwind, delta_left[0], delta_right[0])
-        delta_rho_theta = torch.where(self.upwind, delta_left[4], delta_right[4])
-        return (delta_rho_theta - self.upwind_theta * delta_rho) / self.upwind_scalars[0]
+    def delta_upwind_carried(self, delta_left, delta_right):
+        """Linearize the theta and tracer mixing-ratio traces with the upwind side held fixed."""
+        delta_scalars = torch.where(self.upwind[None], delta_left[self.scalar_index], delta_right[self.scalar_index])
+        return (delta_scalars[1:] - self.upwind_carried * delta_scalars[0]) / self.upwind_scalars[0]
 
     def _apply(self, delta_left, delta_right, *, velocity_only=False):
         delta_pressure_left = heat_capacity_ratio * self.pressure_left * delta_left[4] / self.left[4]
@@ -459,13 +458,13 @@ class EulerLinearization:
             -(apply_op(mass_flux, rhs.derivatives[2]) + apply_op(face_mass_flux, rhs.corrections[2]))
             / fields.volume_jacobian
         )
-        self.theta = self.state[4] / self.state[0]
-        element_trace = apply_op(self.theta, rhs.extrapolations[2])
-        self.vertical_theta_gradient = apply_op(self.theta, rhs.derivatives[2]) + apply_op(
+        self.carried = self.state[rhs.carried_scalars] / self.state[0]
+        element_trace = apply_op(self.carried, rhs.extrapolations[2])
+        self.vertical_carried_gradient = apply_op(self.carried, rhs.derivatives[2]) + apply_op(
             element_trace, rhs.corrections[2]
         )
         self.vertical_face_mass_flux = face_mass_flux
-        self.vertical_theta_jump = interface_trace(vertical.upwind_theta, 2) - element_trace
+        self.vertical_carried_jump = interface_trace(vertical.upwind_carried, 2) - element_trace
         self._face_work_geometry = tuple(
             (
                 fields.volume_jacobian[interior].contiguous(),
@@ -494,7 +493,7 @@ class EulerLinearization:
             prepare_volume_5var,
             finalize_trace_5var,
             direction_action,
-            vertical_rho_theta,
+            vertical_carried_scalars,
             momentum_action,
         ) = _compiled_volume_actions()
         derivative_operators = rhs.dfr_derivatives(_compiled_dfr_derivative())
@@ -510,7 +509,7 @@ class EulerLinearization:
                 delta_scalars,
                 extrap_input,
                 work_flux,
-                delta_theta,
+                delta_carried,
             ) = prepare_volume_5var(
                 fields.G_contra[1:4, 1:4],
                 fields.volume_jacobian,
@@ -518,7 +517,7 @@ class EulerLinearization:
                 self.pressure,
                 base_state,
                 self.contravariant_velocity,
-                self.theta,
+                self.carried,
             )
             traces = tuple(
                 finalize_trace_5var(
@@ -539,7 +538,7 @@ class EulerLinearization:
                 fields.G_contra[1:4, 1:4], delta_state, self.pressure, base_state, self.contravariant_velocity
             )
             delta_scalars = delta_state[rhs.scalar_index]
-            delta_theta = None
+            delta_carried = None
             relative_scalar_perturbation = delta_state[rhs.log_scalar_index] / base_state[rhs.log_scalar_index]
             traces = []
             for operator, base_trace in zip(rhs.extrapolations, self.traces):
@@ -586,33 +585,35 @@ class EulerLinearization:
                     face_energy,
                     direction,
                 )
-                if direction == 2 and rhs.product_rule_rho_theta:
-                    if delta_theta is None:
-                        delta_theta = (delta_state[4] - self.theta * delta_state[0]) / base_state[0]
+                if direction == 2 and rhs.vertical_product_rule:
+                    if delta_carried is None:
+                        delta_carried = (delta_state[rhs.carried_scalars] - self.carried * delta_state[0]) / base_state[
+                            0
+                        ]
                     # Extrapolate before the compiled helper, which then holds no matrix product.
-                    delta_element_trace = apply_op(delta_theta, rhs.extrapolations[2])
-                    scalar_change[rhs.rho_theta_position] = vertical_rho_theta(
+                    delta_element_trace = apply_op(delta_carried, rhs.extrapolations[2])
+                    scalar_change[1:] = vertical_carried_scalars(
                         derivative_operators[2],
                         delta_state,
-                        delta_theta,
+                        delta_carried,
                         delta_element_trace,
                         face_left[0],
-                        face_left[4],
+                        face_left[rhs.carried_scalars],
                         face_right[0],
-                        face_right[4],
+                        face_right[rhs.carried_scalars],
                         interface.upwind,
-                        interface.upwind_theta,
+                        interface.upwind_carried,
                         interface.upwind_scalars[0],
                         scalar_change[0],
                         delta_contravariant_velocity[2],
                         mass_flux_trace,
                         rho=base_state[0],
-                        theta=self.theta,
+                        carried=self.carried,
                         velocity=self.contravariant_velocity[2],
                         mass_tendency=self.vertical_mass_tendency,
-                        theta_gradient=self.vertical_theta_gradient,
+                        carried_gradient=self.vertical_carried_gradient,
                         mass_flux_trace=self.vertical_face_mass_flux,
-                        theta_jump=self.vertical_theta_jump,
+                        carried_jump=self.vertical_carried_jump,
                         volume_jacobian=fields.volume_jacobian,
                     )
                 scalar_changes.append(scalar_change)

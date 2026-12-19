@@ -8,7 +8,7 @@ import torch
 from ..common.definitions import Rd, gravity, p0
 from ..common.matmul import apply_op
 from ..init.dcmip import dcmip_prescribed_rho_theta
-from ..pde.euler_interfaces import interface_slices
+from ..pde.euler_interfaces import interface_slices, interface_trace
 
 
 class RhsPrescribedTransport:
@@ -31,6 +31,17 @@ class RhsPrescribedTransport:
             (..., slice(1, -1), slice(None), slice(None)),
             (..., slice(1, -1), slice(None), slice(None), slice(None)),
         )
+        self.vertical_product_rule = config.vertical_transport_form == "product_rule"
+        self.density, _ = dcmip_prescribed_rho_theta(geometry)
+        self.vertical_face_density = self._extrapolate_density()
+
+    @property
+    def derivatives(self):
+        return self.ops.derivative_x, self.ops.derivative_y, self.ops.derivative_z
+
+    @property
+    def corrections(self):
+        return self.ops.correction_WE, self.ops.correction_SN, self.ops.correction_DU
 
     def wind(self, fields, clock):
         """Return contravariant wind at analytic volume or face positions; clock=t/period."""
@@ -130,6 +141,16 @@ class RhsPrescribedTransport:
         prescribed[1:4] = self.metric.volume.lower_velocity(self.wind(self.metric.volume, time / self.period))
         return prescribed
 
+    def _extrapolate_density(self):
+        """Extrapolate the density like the tracer densities, so that a uniform mixing ratio stays uniform."""
+        trace = apply_op(self.density, self.ops.extrap_z)
+        width = self.geom.itf_size
+        face = trace.new_empty(self.metric.faces[2].height.shape)
+        face[self.mid_faces[2]] = trace
+        face[0, :, :, width:] = face[1, :, :, :width]
+        face[-1, :, :, :width] = face[-2, :, :, width:]
+        return face
+
     def _traces(self, state):
         traces = [apply_op(state, operator) for operator in (self.ops.extrap_x, self.ops.extrap_y, self.ops.extrap_z)]
         width = self.geom.itf_size
@@ -169,47 +190,50 @@ class RhsPrescribedTransport:
                 values.append(self.wind(fields, clock))
         return values
 
-    def _divergence(self, tracers, faces, velocities, base_faces=None, velocity_derivatives=None):
+    def _transport(self, tracers, faces, velocities, upwind_velocities):
+        """Return the tracer-density tendency, bilinear in (tracers, faces) and velocities.
+
+        upwind_velocities selects the upwind side, so that a linearization keeps the base-state side.
+        """
         jacobian = self.metric.volume.volume_jacobian
         result = torch.zeros_like(tracers)
-        for direction, (fields, face, interior, derivative, correction) in enumerate(
-            zip(
-                self.metric.faces,
-                faces,
-                self.mid_faces,
-                (self.ops.derivative_x, self.ops.derivative_y, self.ops.derivative_z),
-                (self.ops.correction_WE, self.ops.correction_SN, self.ops.correction_DU),
-            )
-        ):
+        for direction, (fields, face) in enumerate(zip(self.metric.faces, faces)):
             left, right = interface_slices(direction, self.geom.num_solpts)
-            contravariant_normal_velocity = velocities[direction + 1][direction][left]
+            volume_flux = fields.volume_jacobian[left] * velocities[direction + 1][direction][left]
             if direction == 2:
-                contravariant_normal_velocity = contravariant_normal_velocity.clone()
-                contravariant_normal_velocity[0], contravariant_normal_velocity[-1] = 0, 0
-            upwind = contravariant_normal_velocity >= 0
-            common_tracer_flux = (
-                fields.volume_jacobian[left]
-                * contravariant_normal_velocity
-                * torch.where(upwind, face[left][:-1], face[right][:-1])
-            )
-            if base_faces is not None:
-                base_face_state = base_faces[direction]
-                delta_contravariant_normal_velocity = (
-                    velocity_derivatives[direction + 1][direction][left] * face[left][-1]
+                # No mass crosses the model bottom and top.
+                volume_flux[0], volume_flux[-1] = 0, 0
+            upwind = upwind_velocities[direction + 1][direction][left] >= 0
+            upwind_tracers = torch.where(upwind, face[left][:-1], face[right][:-1])
+            if direction == 2 and self.vertical_product_rule:
+                upwind_density = torch.where(
+                    upwind, self.vertical_face_density[left], self.vertical_face_density[right]
                 )
-                if direction == 2:
-                    delta_contravariant_normal_velocity = delta_contravariant_normal_velocity.clone()
-                    delta_contravariant_normal_velocity[0], delta_contravariant_normal_velocity[-1] = 0, 0
-                common_tracer_flux += (
-                    fields.volume_jacobian[left]
-                    * delta_contravariant_normal_velocity
-                    * torch.where(upwind, base_face_state[left][:-1], base_face_state[right][:-1])
+                result += self._vertical_transport(
+                    tracers, velocities[0][2], upwind_tracers / upwind_density, volume_flux * upwind_density
                 )
-            flux_faces = torch.zeros_like(face[:-1])
-            flux_faces[left], flux_faces[right] = common_tracer_flux, common_tracer_flux
+                continue
             flux = jacobian * velocities[0][direction] * tracers
-            result -= (apply_op(flux, derivative) + apply_op(flux_faces[interior], correction)) / jacobian
+            flux_trace = interface_trace(volume_flux * upwind_tracers, direction)
+            divergence = apply_op(flux, self.derivatives[direction]) + apply_op(flux_trace, self.corrections[direction])
+            result -= divergence / jacobian
         return result
+
+    def _vertical_transport(self, tracers, velocity, common_mixing_ratio, common_mass_flux):
+        """Apply the conservative product rule to rho*q, with the prescribed density rho.
+
+        The mass-flux divergence multiplies the nodal q, q is advected within each element, and a
+        penalty weighted by the common mass flux makes both sides of a face exchange the same rho*q.
+        """
+        derivative, correction = self.derivatives[2], self.corrections[2]
+        mixing_ratio = tracers / self.density
+        element_trace = apply_op(mixing_ratio, self.ops.extrap_z)
+        mass_flux = self.metric.volume.volume_jacobian * velocity * self.density
+        mass_flux_trace = interface_trace(common_mass_flux, 2)
+        mass_divergence = apply_op(mass_flux, derivative) + apply_op(mass_flux_trace, correction)
+        gradient = apply_op(mixing_ratio, derivative) + apply_op(element_trace, correction)
+        penalty = apply_op(mass_flux_trace * (interface_trace(common_mixing_ratio, 2) - element_trace), correction)
+        return -(mixing_ratio * mass_divergence + mass_flux * gradient + penalty) / self.metric.volume.volume_jacobian
 
     def __call__(self, state):
         if state.numel() != math.prod(self.shape):
@@ -222,7 +246,7 @@ class RhsPrescribedTransport:
         faces = self._traces(augmented)
         velocities = self._velocities(augmented, faces)
         result = torch.zeros_like(augmented)
-        result[:-1] = self._divergence(augmented[:-1], faces, velocities)
+        result[:-1] = self._transport(augmented[:-1], faces, velocities, velocities)
         result[-1] = 1 / self.period
         return result.reshape_as(state)
 
@@ -236,12 +260,11 @@ class RhsPrescribedTransport:
             delta = vector.reshape(self.shape)
             delta_faces = self._traces(delta)
             result = torch.zeros_like(delta)
-            result[:-1] = self._divergence(delta[:-1], delta_faces, velocities, faces, derivatives)
-            # The volume velocity depends on the local clock as well as the face clock.
-            clock_flux_perturbation = derivatives[0][:, None] * delta[-1] * augmented[:-1][None]
-            jacobian = self.metric.volume.volume_jacobian
-            for direction, operator in enumerate((self.ops.derivative_x, self.ops.derivative_y, self.ops.derivative_z)):
-                result[:-1] -= apply_op(jacobian * clock_flux_perturbation[direction], operator) / jacobian
+            result[:-1] = self._transport(delta[:-1], delta_faces, velocities, velocities)
+            # The wind depends on the local clock in the volume and on the faces.
+            clocks = (delta[-1], *(face[-1] for face in delta_faces))
+            delta_velocities = [derivative * clock for derivative, clock in zip(derivatives, clocks)]
+            result[:-1] += self._transport(augmented[:-1], faces, delta_velocities, velocities)
             return result.reshape_as(vector)
 
         return action
@@ -255,6 +278,8 @@ class RhsPrescribedTransport:
             for fields in (rhs.metric.volume, *rhs.metric.faces):
                 for name in ("G_cov", "G_contra", "volume_jacobian", "physical_basis", "radial", "height"):
                     setattr(fields, name, getattr(fields, name).to(torch.float64))
+            rhs.density = self.density.to(torch.float64)
+            rhs.vertical_face_density = self.vertical_face_density.to(torch.float64)
             rhs.ops = copy(self.ops)
             for name in (
                 "extrap_x",

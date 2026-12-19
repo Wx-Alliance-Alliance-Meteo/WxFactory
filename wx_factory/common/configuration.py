@@ -193,8 +193,8 @@ class Configuration:
     verbose_solver: int
     vertical_boundary: str
     vertical_coord: str
-    vertical_rho_theta_form: str
     vertical_stretch: float
+    vertical_transport_form: str
     x0: float
     x1: float
     y0: float

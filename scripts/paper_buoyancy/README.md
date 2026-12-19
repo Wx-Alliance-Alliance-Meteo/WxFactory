@@ -63,8 +63,8 @@ late stage of the bubble, where the flow is sensitive to round-off. The toleranc
 
 | Form in the paper | Name in the scripts | Implementation |
 |---|---|---|
-| flux form | `flux` | WxFactory option `vertical_rho_theta_form = flux` |
-| conservative product-rule form | `conservative` | WxFactory option `vertical_rho_theta_form = product_rule` |
+| flux form | `flux` | WxFactory option `vertical_transport_form = flux` |
+| conservative product-rule form | `conservative` | WxFactory option `vertical_transport_form = product_rule` |
 | direct product-rule form | `direct` | `DirectProductRuleRhs` in `common.py` |
 
 The direct form does not conserve `rho*theta`. It serves only as a comparison in the paper, and is therefore

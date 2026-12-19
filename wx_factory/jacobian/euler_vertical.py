@@ -46,6 +46,7 @@ class EulerVerticalLinearization:
         self.rows = stiff_variable_rows(dimensions.num_solpts, state.device, dimensions.num_var)
         self.equation_variables = [0, *range(3, dimensions.num_var)]
         self.num_equations = len(self.equation_variables)
+        self.carried_equations = slice(self.equation_variables.index(4), None)
         self.state_columns = state_to_columns(rhs, state).reshape(
             dimensions.num_columns, dimensions.num_elem_z, dimensions.num_var, dimensions.num_solpts
         )[self.column_slice]
@@ -137,19 +138,21 @@ class EulerVerticalLinearization:
             [volume_columns(fields.vertical_frame_gradient[a]) for a in range(2)], dim=2
         )
         rho = self.state_columns[:, :, 0]
-        self.theta = self.state_columns[:, :, 4] / rho
+        # theta and the tracer mixing ratios, with axes (column, element, scalar, node).
+        self.carried = self.state_columns[:, :, 4:] / rho[:, :, None]
         # Using the element's own endpoint traces recovers the interpolant derivative.
         self.interpolant_derivative = self.derivative + sum(
             self.correction[:, face, None] * self.extrapolation[face] for face in range(2)
         )
-        self.theta_gradient = torch.einsum("os,ces->ceo", self.interpolant_derivative, self.theta)
+        self.carried_gradient = torch.einsum("os,cevs->cevo", self.interpolant_derivative, self.carried)
         mass_flux = self.jacobian * self.contravariant_velocity[:, :, 2] * rho
         face_mass_flux = jacobian * interface.normal_velocity * interface.upwind_scalars[0]
         self.mass_tendency = -self._vertical_derivative(mass_flux, face_mass_flux) / self.jacobian
         self.face_mass_flux = (face_mass_flux[:, :-1], face_mass_flux[:, 1:])
-        self.theta_jump = tuple(
-            upwind - torch.einsum("s,ces->ce", self.extrapolation[face], self.theta)
-            for face, upwind in enumerate((interface.upwind_theta[:, :-1], interface.upwind_theta[:, 1:]))
+        upwind_carried = interface.upwind_carried.permute(1, 2, 0)
+        self.carried_jump = tuple(
+            upwind - torch.einsum("s,cevs->cev", self.extrapolation[face], self.carried)
+            for face, upwind in enumerate((upwind_carried[:, :-1], upwind_carried[:, 1:]))
         )
         left_matrix, right_matrix = self._interface_jacobians(interface, left, jacobian)
 
@@ -193,7 +196,7 @@ class EulerVerticalLinearization:
         return result
 
     def _interface_jacobians(self, interface, left, jacobian):
-        """Interface rows: metric-weighted scalar fluxes, p*, K*, v_1*, v_2*, and theta*."""
+        """Interface rows: metric-weighted scalar fluxes, p*, K*, v_1*, v_2*, theta*, and tracer ratios."""
         matrices = []
         zero_perturbation = torch.zeros_like(left)
         for side in range(2):
@@ -209,7 +212,7 @@ class EulerVerticalLinearization:
                         delta_pressure[None],
                         delta_kinetic_energy[None],
                         delta_covariant_velocity[:2],
-                        interface.delta_upwind_theta(*deltas)[None],
+                        interface.delta_upwind_carried(*deltas),
                     ),
                     dim=0,
                 )
@@ -249,9 +252,8 @@ class EulerVerticalLinearization:
             accumulate(diagonal[:, :1], lifts[0][:, :1], bottom[:, None], 0, first)
             accumulate(diagonal[:, -1:], lifts[1][:, -1:], top[:, None], 1, last)
         # Include the mass-tendency contribution from every column block.
-        rho_theta = self.equation_variables.index(4)
         for block in (lower, diagonal, upper):
-            block[:, :, rho_theta] += self.theta[:, :, :, None, None] * block[:, :, 0]
+            block[:, :, self.carried_equations] += self.carried[..., None, None] * block[:, :, :1]
         shape = (
             state_columns.shape[0],
             dimensions.num_elem_z,
@@ -275,19 +277,16 @@ class EulerVerticalLinearization:
         identity = torch.eye(dimensions.num_solpts, dtype=state_columns.dtype, device=state_columns.device)
         rho = state_columns[:, :, 0]
 
-        for output, variable in enumerate(self.equation_variables):
-            if variable in (3, 4):
-                continue
-            flux = state_columns.new_zeros(
-                (state_columns.shape[0], dimensions.num_elem_z, dimensions.num_var, dimensions.num_solpts)
-            )
-            flux[:, :, variable] = self.contravariant_velocity[:, :, 2]
-            for j in range(3):
-                flux[:, :, j + 1] += state_columns[:, :, variable] * self.inverse_spatial[2, j]
-            diagonal[:, :, output] -= (
-                torch.einsum("os,cejs->ceojs", derivative, self.jacobian[:, :, None] * flux)
-                / self.jacobian[:, :, :, None, None]
-            )
+        mass_flux = state_columns.new_zeros(
+            (state_columns.shape[0], dimensions.num_elem_z, dimensions.num_var, dimensions.num_solpts)
+        )
+        mass_flux[:, :, 0] = self.contravariant_velocity[:, :, 2]
+        for j in range(3):
+            mass_flux[:, :, j + 1] += rho * self.inverse_spatial[2, j]
+        diagonal[:, :, 0] -= (
+            torch.einsum("os,cejs->ceojs", derivative, self.jacobian[:, :, None] * mass_flux)
+            / self.jacobian[:, :, :, None, None]
+        )
 
         pressure_derivative = heat_capacity_ratio * pressure(state_columns[:, :, 4]) / state_columns[:, :, 4]
         diagonal[:, :, 1, :, 4] -= torch.einsum("os,ces->ceos", derivative, pressure_derivative) / rho[:, :, :, None]
@@ -305,17 +304,17 @@ class EulerVerticalLinearization:
             )
             diagonal[:, :, 1, :, j + 1] += identity * local_velocity_derivative[:, :, :, None]
 
-        self._add_theta_advection(diagonal[:, :, self.equation_variables.index(4)])
+        self._add_carried_advection(diagonal[:, :, self.carried_equations])
         return lower, diagonal, upper
 
-    def _add_theta_advection(self, row):
-        """Add local product variations and the local delta theta advection terms.
+    def _add_carried_advection(self, rows):
+        """Add local product variations and the local advection of delta q, q being theta or a tracer.
 
         Advection includes the interpolant derivative and the penalty's own-trace contribution.
-        The theta * delta(rho_t) term is assembled separately from the mass row.
+        The q * delta(rho_t) term is assembled separately from the mass row.
         """
-        identity = torch.eye(self.dimensions.num_solpts, dtype=row.dtype, device=row.device)
-        rho, theta = self.state_columns[:, :, 0], self.theta
+        identity = torch.eye(self.dimensions.num_solpts, dtype=rows.dtype, device=rows.device)
+        rho, carried = self.state_columns[:, :, 0], self.carried
         velocity = self.contravariant_velocity[:, :, 2]
         own_trace_penalty = (
             sum(
@@ -327,11 +326,16 @@ class EulerVerticalLinearization:
         advection = ((rho * velocity)[:, :, :, None] * self.interpolant_derivative - own_trace_penalty) / rho[
             :, :, None, :
         ]
-        row[:, :, :, 4] += identity * (self.mass_tendency / rho)[:, :, :, None] - advection
-        row[:, :, :, 0] -= identity * (self.mass_tendency * theta / rho + self.theta_gradient * velocity)[:, :, :, None]
-        row[:, :, :, 0] += advection * theta[:, :, None, :]
+        own_response = identity * (self.mass_tendency / rho)[:, :, :, None] - advection
+        for scalar in range(carried.shape[2]):
+            rows[:, :, scalar, :, 4 + scalar] += own_response
+        density_response = self.mass_tendency[:, :, None] * carried / rho[:, :, None]
+        density_response += self.carried_gradient * velocity[:, :, None]
+        rows[:, :, :, :, 0] -= identity * density_response[..., None]
+        rows[:, :, :, :, 0] += advection[:, :, None] * carried[:, :, :, None, :]
         for j in range(3):
-            row[:, :, :, j + 1] -= identity * (self.theta_gradient * rho * self.inverse_spatial[2, j])[:, :, :, None]
+            velocity_response = self.carried_gradient * (rho * self.inverse_spatial[2, j])[:, :, None]
+            rows[:, :, :, :, j + 1] -= identity * velocity_response[..., None]
 
     def _extrapolation_jacobians(self):
         state_columns = self.state_columns
@@ -361,6 +365,7 @@ class EulerVerticalLinearization:
         dimensions, state_columns = self.dimensions, self.state_columns
         rho = state_columns[:, :, 0]
         num_scalars = len(self.rhs.scalar_indices)
+        num_carried = num_scalars - 1
         lifts = []
         for face in range(2):
             lift = state_columns.new_zeros(
@@ -369,25 +374,23 @@ class EulerVerticalLinearization:
                     dimensions.num_elem_z,
                     self.num_equations,
                     dimensions.num_solpts,
-                    num_scalars + 5,
+                    num_scalars + 4 + num_carried,
                 )
             )
             correction = self.correction[:, face]
-            for scalar, variable in enumerate(self.rhs.scalar_indices):
-                # The thermal row receives its mass-flux contribution from the mass row.
-                if variable != 4:
-                    output = self.equation_variables.index(variable)
-                    lift[:, :, output, :, scalar] = -correction / self.jacobian
+            # The rows of theta and the tracers receive their mass-flux contribution from the mass row.
+            lift[:, :, 0, :, 0] = -correction / self.jacobian
             lift[:, :, 1, :, num_scalars] = -correction / rho
             lift[:, :, 1, :, num_scalars + 1] = -correction
             lift[:, :, 1, :, num_scalars + 2] = correction * self.contravariant_velocity[:, :, 0]
             lift[:, :, 1, :, num_scalars + 3] = correction * self.contravariant_velocity[:, :, 1]
-            # Vary both the mass flux and common theta in F_rho * (theta_star - theta_h).
-            rho_theta = self.equation_variables.index(4)
-            lift[:, :, rho_theta, :, 0] = -correction * self.theta_jump[face][:, :, None] / self.jacobian
-            lift[:, :, rho_theta, :, num_scalars + 4] = (
-                -correction * self.face_mass_flux[face][:, :, None] / self.jacobian
-            )
+            # Vary both the mass flux and the common value in F_rho * (q_star - q_h).
+            for scalar in range(num_carried):
+                output = self.carried_equations.start + scalar
+                lift[:, :, output, :, 0] = -correction * self.carried_jump[face][:, :, scalar, None] / self.jacobian
+                lift[:, :, output, :, num_scalars + 4 + scalar] = (
+                    -correction * self.face_mass_flux[face][:, :, None] / self.jacobian
+                )
             lifts.append(lift)
         return lifts
 

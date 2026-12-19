@@ -19,7 +19,7 @@ class AutodiffJacobianTestCase(CartesianTestCase):
     def test_matches_analytic_linearization_of_the_flux_form(self):
         config = cartesian_config(2)
         config.jacobian = "autodiff"
-        config.vertical_rho_theta_form = "flux"
+        config.vertical_transport_form = "flux"
         sim = cartesian_simulation(config)
         rhs = sim.rhs.full
         state = sim.Q.clone()
@@ -32,7 +32,7 @@ class AutodiffJacobianTestCase(CartesianTestCase):
         tendencies = {}
         for form in ("product_rule", "flux"):
             config = cartesian_config(2)
-            config.vertical_rho_theta_form = form
+            config.vertical_transport_form = form
             sim = cartesian_simulation(config)
             state = sim.Q.clone()
             state[1:4] += 0.1 * torch.ones_like(state[1:4])
