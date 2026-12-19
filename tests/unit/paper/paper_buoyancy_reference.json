@@ -1,0 +1,870 @@
+{
+ "options": {
+  "gravity_wave": {
+   "flux": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 7,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.01,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 10.0,
+    "Time_integration.t_end": 10.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "flux"
+   },
+   "conservative": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 7,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.01,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 10.0,
+    "Time_integration.t_end": 10.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   },
+   "direct": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 7,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.01,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 10.0,
+    "Time_integration.t_end": 10.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "autodiff",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   }
+  },
+  "linear_gravity_wave": {
+   "flux": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 71,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.0,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-07,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 3,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "flux"
+   },
+   "conservative": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 71,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.0,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-07,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 3,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   },
+   "direct": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 71,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.gravity_wave_amplitude": 0.0,
+    "Test_case.bubble_theta": 0.0,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-07,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 2,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 3,
+    "Spatial_discretization.num_elements_horizontal": 6,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "autodiff",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "periodic",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 300000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 10000.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   }
+  },
+  "bubble": {
+   "flux": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 2,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.bubble_theta": 303.15,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 3,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 4,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "wall",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 1000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 1500.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "flux"
+   },
+   "conservative": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 2,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.bubble_theta": 303.15,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 3,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 4,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "analytic",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "wall",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 1000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 1500.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   },
+   "direct": {
+    "Device.pytorch_device": "cpu",
+    "Device.precision": "double",
+    "Test_case.equations": "euler",
+    "Test_case.time_start": "",
+    "Test_case.time_end": "",
+    "Test_case.case_number": 2,
+    "Test_case.bubble_rad": 0.0,
+    "Test_case.advection_only": false,
+    "Test_case.depth_approx": "deep",
+    "Test_case.bubble_theta": 303.15,
+    "Time_integration.dt": 1.0,
+    "Time_integration.t_end": 1.0,
+    "Time_integration.time_integrator": "epi2",
+    "Time_integration.tolerance": 1e-12,
+    "Time_integration.starting_step": 0,
+    "Time_integration.exponential_solver": "pmex",
+    "Time_integration.exode_method": "bs3(2)",
+    "Time_integration.exode_controller": "",
+    "Time_integration.krylov_size": 1,
+    "Time_integration.krylov_mmax": 64,
+    "Time_integration.verbose_solver": 0,
+    "Time_integration.gmres_restart": 20,
+    "Time_integration.column_batch_size": 2048,
+    "Spatial_discretization.num_elements_vertical": 3,
+    "Spatial_discretization.expfilter_apply": false,
+    "Spatial_discretization.num_solpts": 4,
+    "Spatial_discretization.num_elements_horizontal": 4,
+    "Spatial_discretization.riemann_mach_cutoff": 1.0,
+    "Spatial_discretization.reference_state": "none",
+    "Spatial_discretization.face_reconstruction": "reference",
+    "Spatial_discretization.jacobian": "autodiff",
+    "Grid.grid_file": "",
+    "Grid.lateral_boundary": "wall",
+    "Grid.vertical_boundary": "wall",
+    "Grid.discretization": "dg",
+    "Grid.grid_type": "cartesian3d",
+    "Grid.x0": 0.0,
+    "Grid.x1": 1000.0,
+    "Grid.y0": 0.0,
+    "Grid.y1": 1000.0,
+    "Grid.z0": 0.0,
+    "Grid.z1": 1500.0,
+    "Preconditioning.preconditioner": "none",
+    "Preconditioning.verbose_precond": 0,
+    "Post_processing.enable_schar_mountain": false,
+    "Spatial_discretization.vertical_rho_theta_form": "product_rule"
+   }
+  }
+ },
+ "fingerprints": {
+  "gravity_wave": {
+   "flux": [
+    [
+     [
+      -0.25229769885157305,
+      6.5193404262600545
+     ],
+     [
+      25616.06673527939,
+      1147945.5045851308
+     ],
+     [
+      10257.364009701818,
+      856645.2983451596
+     ],
+     [
+      -31366.628560482262,
+      1281222.6121956212
+     ],
+     [
+      -56.69231986121076,
+      2111.213053751262
+     ]
+    ],
+    [
+     [
+      0.003415096824272491,
+      0.1168867342972589
+     ],
+     [
+      -278.3267476659748,
+      14520.88569919667
+     ],
+     [
+      -605.8549401437665,
+      10526.152988742391
+     ],
+     [
+      9113.214457765147,
+      98552.18931747113
+     ],
+     [
+      -0.41963825893767553,
+      15.481864555755426
+     ]
+    ]
+   ],
+   "conservative": [
+    [
+     [
+      -0.25229769885157305,
+      6.5193404262600545
+     ],
+     [
+      25616.06673527939,
+      1147945.5045851308
+     ],
+     [
+      10257.364009701818,
+      856645.2983451596
+     ],
+     [
+      -31366.628560482262,
+      1281222.6121956212
+     ],
+     [
+      -56.202876997094194,
+      2110.964425687787
+     ]
+    ],
+    [
+     [
+      0.003415096824272491,
+      0.1168867342972589
+     ],
+     [
+      -278.3267476659748,
+      14520.88569919667
+     ],
+     [
+      -605.8549401437665,
+      10526.152988742391
+     ],
+     [
+      9113.214457765147,
+      98552.18931747113
+     ],
+     [
+      -0.34313925036315995,
+      15.284905865588508
+     ]
+    ]
+   ],
+   "direct": [
+    [
+     [
+      -0.25229769885157305,
+      6.5193404262600545
+     ],
+     [
+      25616.06673527939,
+      1147945.5045851308
+     ],
+     [
+      10257.364009701818,
+      856645.2983451596
+     ],
+     [
+      -31366.628560482262,
+      1281222.6121956212
+     ],
+     [
+      -57.291716198438884,
+      2109.5669325268973
+     ]
+    ],
+    [
+     [
+      0.00341509682427249,
+      0.1168867342972589
+     ],
+     [
+      -278.3267476659746,
+      14520.88569919667
+     ],
+     [
+      -605.8549401437665,
+      10526.152988742393
+     ],
+     [
+      9113.214457765145,
+      98552.18931747113
+     ],
+     [
+      -0.6320740668498344,
+      16.348452216350786
+     ]
+    ]
+   ]
+  },
+  "linear_gravity_wave": {
+   "flux": [
+    [
+     [
+      0.007714316238599372,
+      0.8772827452848487
+     ],
+     [
+      2397.09832518875,
+      336188.585176504
+     ],
+     [
+      -4869.90029493178,
+      395177.5400441352
+     ],
+     [
+      -8277.871506702799,
+      282834.50339681574
+     ],
+     [
+      -15.675613262582974,
+      267.95781811609794
+     ]
+    ],
+    [
+     [
+      0.0016005491794871003,
+      0.013619024043358529
+     ],
+     [
+      -195.69344126647007,
+      4165.983757298655
+     ],
+     [
+      173.3564647044376,
+      5205.9505490176325
+     ],
+     [
+      2662.6896150349894,
+      52096.52404090074
+     ],
+     [
+      0.03798144933727124,
+      2.2214324061861106
+     ]
+    ]
+   ],
+   "conservative": [
+    [
+     [
+      0.007714316238599372,
+      0.8772827452848487
+     ],
+     [
+      2397.09832518875,
+      336188.585176504
+     ],
+     [
+      -4869.90029493178,
+      395177.5400441352
+     ],
+     [
+      -8277.871506702799,
+      282834.50339681574
+     ],
+     [
+      -15.664818189166825,
+      268.0855860657319
+     ]
+    ],
+    [
+     [
+      0.0016005491794870998,
+      0.013619024043358529
+     ],
+     [
+      -195.6934412664701,
+      4165.983757298655
+     ],
+     [
+      173.3564647044377,
+      5205.9505490176325
+     ],
+     [
+      2662.6896150349894,
+      52096.52404090074
+     ],
+     [
+      0.0006910555634414839,
+      2.381884628555751
+     ]
+    ]
+   ],
+   "direct": [
+    [
+     [
+      0.007714316238599372,
+      0.8772827452848487
+     ],
+     [
+      2397.09832518875,
+      336188.585176504
+     ],
+     [
+      -4869.90029493178,
+      395177.5400441352
+     ],
+     [
+      -8277.871506702799,
+      282834.50339681574
+     ],
+     [
+      -15.947661073756112,
+      267.67383192506264
+     ]
+    ],
+    [
+     [
+      0.0016005491794870998,
+      0.013619024043358526
+     ],
+     [
+      -195.69344126647007,
+      4165.983757298655
+     ],
+     [
+      173.35646470443749,
+      5205.9505490176325
+     ],
+     [
+      2662.6896150349894,
+      52096.52404090074
+     ],
+     [
+      0.059128589463184646,
+      2.395436194015689
+     ]
+    ]
+   ]
+  },
+  "bubble": {
+   "flux": [
+    [
+     [
+      0.6887190970708486,
+      29.751370388559156
+     ],
+     [
+      68977.7413472035,
+      1256516.5765360885
+     ],
+     [
+      -18528.873761382518,
+      1306045.683849717
+     ],
+     [
+      -41655.557910637624,
+      1406695.9421095138
+     ],
+     [
+      -168.19597955586653,
+      9373.50090886182
+     ]
+    ],
+    [
+     [
+      -0.00666104885332433,
+      0.3660732065079435
+     ],
+     [
+      -59.293875338438994,
+      11931.173214008308
+     ],
+     [
+      150.12839652019525,
+      11073.199162265264
+     ],
+     [
+      899.7783550205573,
+      12225.113405902373
+     ],
+     [
+      -0.7100732136775276,
+      59.54027798394536
+     ]
+    ]
+   ],
+   "conservative": [
+    [
+     [
+      0.6887190970708486,
+      29.751370388559156
+     ],
+     [
+      68977.7413472035,
+      1256516.5765360885
+     ],
+     [
+      -18528.873761382518,
+      1306045.683849717
+     ],
+     [
+      -41655.557910637624,
+      1406695.9421095138
+     ],
+     [
+      -161.29851179238176,
+      9383.354082613494
+     ]
+    ],
+    [
+     [
+      -0.00666104885332433,
+      0.3660732065079435
+     ],
+     [
+      -59.293875338438994,
+      11931.173214008308
+     ],
+     [
+      150.12839652019525,
+      11073.199162265264
+     ],
+     [
+      899.7783550205573,
+      12225.113405902373
+     ],
+     [
+      -0.43405560518423325,
+      63.40562863670168
+     ]
+    ]
+   ],
+   "direct": [
+    [
+     [
+      0.6887190970708486,
+      29.751370388559156
+     ],
+     [
+      68977.7413472035,
+      1256516.5765360885
+     ],
+     [
+      -18528.873761382518,
+      1306045.683849717
+     ],
+     [
+      -41655.557910637624,
+      1406695.9421095138
+     ],
+     [
+      -180.72166490722566,
+      9350.423898419265
+     ]
+    ],
+    [
+     [
+      -0.006661048853324324,
+      0.3660732065079435
+     ],
+     [
+      -59.29387533843931,
+      11931.173214008308
+     ],
+     [
+      150.1283965201949,
+      11073.199162265264
+     ],
+     [
+      899.7783550205575,
+      12225.113405902373
+     ],
+     [
+      -3.7020335694901596,
+      71.91711842599086
+     ]
+    ]
+   ]
+  }
+ }
+}

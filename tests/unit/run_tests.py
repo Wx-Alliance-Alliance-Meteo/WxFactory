@@ -38,6 +38,7 @@ from tests.unit.output.test_integration_comparison import IntegrationComparisonT
 from tests.unit.output.test_mountain_wave_plots import MountainWavePlotTestCase
 from tests.unit.output.test_output_registry import OutputRegistryTestCases
 from tests.unit.output.test_state import StateTestCases
+from tests.unit.paper.test_paper_buoyancy import PaperBuoyancyTestCase
 from tests.unit.precondition.test_preconditioner_registry import (
     PreconditionerRegistryTestCases,
 )
@@ -121,6 +122,7 @@ def load_tests(test_name: str):
         GeometryRegistryTestCases,
         OutputRegistryTestCases,
         StepHookRegistryTestCases,
+        PaperBuoyancyTestCase,
     ):
         for name in unittest.defaultTestLoader.getTestCaseNames(test_case):
             add_test(suite, test_case(name), test_re)
